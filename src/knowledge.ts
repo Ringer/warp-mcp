@@ -43,7 +43,8 @@ Failures:
 \`\`\`
 
 - \`error.code\` is a stable machine string (e.g. \`NO_ACTIVE_CUSTOMER\`, \`VALIDATION_ERROR\`, \`TNIQ_ERROR\`, \`CONFLICT\`); \`error.details\` may carry structured context (missing fields, blocked SPID groups, etc.).
-- A few endpoints return BARE responses without the envelope: port-out PIN status/set, campaign number attach/detach (per-TN assigned/removed/failed lists), and streamed downloads (CSV export, documents, invoice HTML).
+- A few endpoints return BARE responses without the envelope: port-out PIN status/set, campaign number attach/detach (per-TN assigned/removed/failed lists), and streamed downloads (documents, invoice HTML).
+- \`meta.page\`/\`per_page\`/\`total\` applies to offset-paginated lists. CDR details is NOT one of them — it is keyset/cursor paginated and returns \`data: { items, next_cursor, has_more, limit }\` with no total.
 - When HTTP transport itself fails, tools return \`{ _error: true, status, message, body }\` — treat that as an error, not data.
 - \`TNIQ_ERROR\` / \`TNIQ_UPSTREAM_ERROR\` / \`GATEWAY_UNAVAILABLE\` mean an upstream provider (TNIQ number inventory, TCR, PDF renderer) failed — usually transient; retry or report, do not "fix" the request.
 - Some destructive/sensitive operations (trunk delete/update, credential create/rotate, port submit/cancel/activate, port-out PIN set, LOA generation) require step-up MFA on the session. If such a call is rejected for auth reasons, the user may need to complete the action in the portal.
@@ -58,7 +59,7 @@ Failures:
 | \`acct_\` | account.ts | Account capacity (CPS/channel ceilings), prepaid balance, live utilization, scope catalog |
 | \`net_\` | account.ts | WARP network facts: ingress SIP servers to point trunks at, vendor/origination IPs to allowlist |
 | \`key_\` | account.ts | API key metadata + audit trails (read-only; minting is portal-only) |
-| \`cdr_\` | analytics.ts | Call detail records: paginated details, statistics, time-bucketed trends, CSV export, dashboard stats |
+| \`cdr_\` | analytics.ts | Call detail records: cursor-paginated details, statistics, time-bucketed trends, async CSV export, dashboard stats |
 | \`bill_\` | billing.ts | Balance snapshot, ledger transactions, invoices (list/get/HTML render) |
 | \`trunk_\` | trunks.ts | SIP trunk group CRUD, digest credentials, IP ACLs, dispatcher endpoints, live throttle state |
 | \`num_\` | numbers.ts | Number inventory: search, assign/order, voice + SMS config, metadata, release, port-out PIN |
@@ -94,12 +95,12 @@ When to reach for each:
 
 ### cdr_ — Analytics
 
-- \`cdr_get_details\` — paginated CDRs (per_page 1–500) with direction/disposition/ani/dni filters. The primary investigation tool.
-- \`cdr_get_statistics\` — aggregated metrics for a range (volumes, ASR/ACD-style aggregates).
+- \`cdr_get_details\` — CDRs newest-first with direction/disposition/ani/dni filters. The primary investigation tool. **Cursor-paginated**: \`limit\` (1–50, default 50) and an opaque \`cursor\`; the response carries \`items\`, \`next_cursor\`, \`has_more\`, \`limit\`. The 50-row cap is this tool's own — the WARP API accepts up to 1000 for direct HTTP callers, but a tool page larger than what the response can display would let \`next_cursor\` skip the difference. Page forward by passing \`next_cursor\` back as \`cursor\`, and stop when \`has_more\` is false. There is no page number and no total count. An unrecognised cursor is a hard INVALID_CURSOR error, never a silent restart at page 1.
+- \`cdr_get_statistics\` — aggregated metrics for a range (volumes, ASR/ACD-style aggregates). This is where totals come from now that details has no total.
 - \`cdr_get_trends\` — time-bucketed aggregates for charts; granularity hour | day | week (default day). INVALID_GRANULARITY on anything else.
-- \`cdr_export_csv\` — streams up to 10,000 rows as a CSV file for humans. Failure responses (before the stream starts) are JSON.
+- \`cdr_export_csv\` — **asynchronous**: it enqueues an export job (up to 500,000 rows; a capped file ends with a TRUNCATED marker line), polls it for up to 45s, and returns a signed download URL valid 24h. It never returns CSV text — hand the URL to the user. If the job is still running when the poll budget runs out the tool returns \`{ status, job_id }\`; call it again with that \`job_id\` to resume waiting on the SAME job rather than queueing a second export. A \`done\` job can be re-polled by job_id at any time to mint a fresh 24h link.
 - \`cdr_get_dashboard_stats\` — headline dashboard metrics scoped to the caller's accessible customers.
-- Every date-ranged cdr_ tool takes start_date/end_date (YYYY-MM-DD, end inclusive) and \`tz_offset_minutes\`. Errors: INVALID_DATE, CDR_QUERY_FAILED, CDR_EXPORT_FAILED.
+- Every date-ranged cdr_ tool takes start_date/end_date (YYYY-MM-DD, end inclusive) and \`tz_offset_minutes\`. Errors: INVALID_DATE, INVALID_CURSOR, CDR_QUERY_FAILED, CDR_EXPORT_FAILED, EXPORT_TIMEOUT, CDR_EXPORT_UNAVAILABLE.
 
 ### bill_ — Billing
 
@@ -211,11 +212,11 @@ Inbound SMS is delivered to the per-number inbound webhook configured via the \`
 ## Workflow 5: Investigate Call Issues (CDR)
 
 1. Start wide: \`cdr_get_statistics\` for the date range — totals, ASR/ACD-style aggregates. Then \`cdr_get_trends\` (granularity hour | day | week) to see WHEN a problem started.
-2. Drill down: \`cdr_get_details\` with filters — \`direction\` (inbound | outbound), \`disposition\`, \`ani\`, \`dni\`. Paginated (per_page up to 500).
+2. Drill down: \`cdr_get_details\` with filters — \`direction\` (inbound | outbound), \`disposition\`, \`ani\`, \`dni\`. Cursor-paginated: take \`next_cursor\` from the response and pass it as \`cursor\` for the next page; \`has_more\` false means you are done. \`limit\` is capped at 50 per page — walk the cursor to go deeper rather than asking for a bigger page.
 3. **Always pass \`tz_offset_minutes\`** on every cdr_ query — it is the operator's timezone offset in the JavaScript \`getTimezoneOffset()\` convention (minutes to ADD to local time to reach UTC: US Mountain DST = 360, US Eastern DST = 240, UTC = 0). Omitting it silently shifts day boundaries and produces wrong daily totals.
 4. Dates are \`YYYY-MM-DD\` and \`end_date\` is INCLUSIVE.
 5. Correlate with trunk state: \`trunk_get_throttle_state\` shows configured caps vs live CPS/channel counters — rejected calls with 503s often mean a capacity cap (including cps=0 "direction disabled"). \`acct_get_utilization\` gives the account-wide view. \`counters_available: false\` means live counters could not be read (Redis) — the null counters are unknown, not zero.
-6. \`cdr_export_csv\` is for handing raw data to a human (streams up to 10,000 rows as CSV). For analysis you do yourself, use \`cdr_get_details\`/\`cdr_get_statistics\` — never parse the CSV when a structured endpoint answers the question.
+6. \`cdr_export_csv\` is for handing raw data to a human: it queues a server-side export (up to 500,000 rows) and returns a signed 24h download URL, not CSV text. For analysis you do yourself, use \`cdr_get_details\`/\`cdr_get_statistics\` — the export gives you a link you cannot read, and a structured endpoint answers the question directly.
 
 ## Workflow 6: Billing Reconciliation
 
@@ -241,9 +242,10 @@ The MCP tools wrap these HTTP endpoints. Use this table when calling the WARP AP
 | Network | GET | \`/v1/network/vendor-ips\` | WARP origination IPs to allowlist |
 | API keys | GET | \`/v1/customers/{id}/api-keys[/{keyId}]\` | Metadata only, never secrets |
 | API keys | GET | \`/v1/customers/{id}/api-keys[/{keyId}]/audit\` | Last 100 audit events |
-| CDR | GET | \`/v1/cdr/details\` | Paginated CDRs; tz_offset_minutes! |
+| CDR | GET | \`/v1/cdr/details\` | Cursor-paginated (cursor + limit ≤ 1000); tz_offset_minutes! |
 | CDR | GET | \`/v1/cdr/statistics\` \`/v1/cdr/trends\` | Aggregates; trends takes granularity |
-| CDR | GET | \`/v1/cdr/export\` | CSV stream, max 10k rows |
+| CDR | GET | \`/v1/cdr/export\` | 202 + job_id; async, max 500k rows |
+| CDR | GET | \`/v1/cdr/export/jobs/{job_id}\` | Poll; on done returns a 24h signed url |
 | CDR | GET | \`/v1/dashboard/stats\` | Headline dashboard metrics |
 | Billing | GET | \`/v1/billing/balance\` \`/v1/billing/ledger\` | Snapshot; journal (limit ≤ 500) |
 | Billing | GET | \`/v1/invoices[/{id}]\` | List / full invoice detail |
@@ -340,7 +342,7 @@ The MCP tools wrap these HTTP endpoints. Use this table when calling the WARP AP
 2. **Never omit \`tz_offset_minutes\` on cdr_ queries** — day boundaries silently shift to the wrong timezone and daily totals will be wrong.
 3. **Never send SMS before the 10DLC chain is complete** — number owned → brand registered → campaign APPROVED (check MNO status) → number attached to the campaign. \`msg_send\` rejects unenrolled \`from\` numbers.
 4. **Never delete a trunk blind** — run \`trunk_get_cascade_preview\` first; live calls or CDR references cause a CONFLICT. Drain calls, or disable instead of delete.
-5. **Never use \`cdr_export_csv\` for analysis** — it is a capped (10k rows) human-download stream. Use \`cdr_get_details\` / \`cdr_get_statistics\` / \`cdr_get_trends\` for anything you need to reason over.
+5. **Never use \`cdr_export_csv\` for analysis** — it returns a signed download link for a human, not readable rows. Use \`cdr_get_details\` / \`cdr_get_statistics\` / \`cdr_get_trends\` for anything you need to reason over. And when an export is still running, resume it with its \`job_id\` instead of re-submitting the filters, which queues a duplicate export.
 6. **The API cannot mint API keys** — key create/rotate/revoke is portal-only (Settings → API Keys). \`key_\` tools are read/audit only.
 7. **Invoice PDF is portal-only** — no PDF tool exists; use \`bill_get_invoice_html\` or send the user to the portal.
 8. **Don't lose one-time secrets** — SIP credential passwords (create and rotate) are returned exactly once. Relay them immediately; afterwards only rotation produces a new one.
@@ -351,4 +353,5 @@ The MCP tools wrap these HTTP endpoints. Use this table when calling the WARP AP
 13. **Don't retry validation errors unchanged, and don't rewrite requests on upstream errors** — \`VALIDATION_ERROR\`/\`INVALID_PAYLOAD\` mean fix the payload; \`TNIQ_ERROR\`/\`GATEWAY_UNAVAILABLE\` mean the upstream hiccuped — retry as-is or report.
 14. **Don't assume counters: \`counters_available: false\`** in utilization/throttle-state means live counters are unreadable — the nulls are "unknown", not zero.
 15. **Remember \`end_date\` is inclusive** on all CDR date ranges.
+16. **Never expect a total or a page number from \`cdr_get_details\`** — it is cursor-paginated (\`next_cursor\` / \`has_more\`), by design: an exact total over the CDR store is not affordable at platform volume. For counts use \`cdr_get_statistics\`.
 `;

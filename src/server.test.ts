@@ -146,6 +146,143 @@ describe("warp-mcp server", () => {
     expect(parsed.items).toHaveLength(50);
   });
 
+  it("pages CDR details by cursor, not page/per_page", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: { items: [], next_cursor: null, has_more: false, limit: 50 },
+      })
+    );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "cdr_get_details",
+      arguments: { start_date: "2026-08-01", cursor: "opaque-abc", limit: 25 },
+    });
+
+    expect(result.isError).toBeFalsy();
+    const url = new URL(String(fetchMock.mock.calls[0][0]));
+    expect(url.pathname).toBe("/v1/cdr/details");
+    expect(url.searchParams.get("cursor")).toBe("opaque-abc");
+    expect(url.searchParams.get("limit")).toBe("25");
+    expect(url.searchParams.has("page")).toBe(false);
+    expect(url.searchParams.has("per_page")).toBe(false);
+  });
+
+  it("rejects a CDR limit above the tool's 50-row page cap", async () => {
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    // The WARP API accepts up to 1000, but formatResponse only renders 50 rows
+    // and next_cursor consumes the whole page — so the tool caps itself at 50
+    // and never lets a larger page reach the wire.
+    const result = await client.callTool({
+      name: "cdr_get_details",
+      arguments: { limit: 51 },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("submits a CSV export job and returns the signed URL once it is done", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { success: true, data: { job_id: "job-1", status: "pending" } },
+          202
+        )
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          success: true,
+          data: {
+            job_id: "job-1",
+            status: "done",
+            url: "https://storage.example/cdr.csv?sig=x",
+            expires_at: "2026-08-29T00:00:00Z",
+          },
+        })
+      );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "cdr_export_csv",
+      arguments: { start_date: "2026-08-01", end_date: "2026-08-02" },
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(new URL(String(fetchMock.mock.calls[0][0])).pathname).toBe(
+      "/v1/cdr/export"
+    );
+    expect(new URL(String(fetchMock.mock.calls[1][0])).pathname).toBe(
+      "/v1/cdr/export/jobs/job-1"
+    );
+
+    const content = result.content as Array<{ type: string; text: string }>;
+    const parsed = JSON.parse(content[0].text);
+    expect(parsed.status).toBe("done");
+    expect(parsed.url).toBe("https://storage.example/cdr.csv?sig=x");
+    expect(parsed.expires_at).toBe("2026-08-29T00:00:00Z");
+  });
+
+  it("resumes an existing export job without submitting a second one", async () => {
+    const jobId = "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          job_id: jobId,
+          status: "done",
+          url: "https://storage.example/cdr.csv?sig=y",
+        },
+      })
+    );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "cdr_export_csv",
+      arguments: { job_id: jobId },
+    });
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(new URL(String(fetchMock.mock.calls[0][0])).pathname).toBe(
+      `/v1/cdr/export/jobs/${jobId}`
+    );
+    const content = result.content as Array<{ type: string; text: string }>;
+    expect(JSON.parse(content[0].text).status).toBe("done");
+  });
+
+  it("surfaces the export error_code when a job fails", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { success: true, data: { job_id: "job-2", status: "pending" } },
+          202
+        )
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          success: true,
+          data: {
+            job_id: "job-2",
+            status: "error",
+            error_code: "EXPORT_TIMEOUT",
+          },
+        })
+      );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "cdr_export_csv",
+      arguments: { start_date: "2026-08-01" },
+    });
+
+    expect(result.isError).toBe(true);
+    const content = result.content as Array<{ type: string; text: string }>;
+    expect(content[0].text).toContain("EXPORT_TIMEOUT");
+  });
+
   it("reports missing API key via warp_status without calling the API", async () => {
     const client = await connectedClient(
       new WarpClient({ ...TEST_CONFIG, apiToken: null })
