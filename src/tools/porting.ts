@@ -132,10 +132,11 @@ function groupView(res: unknown, index: number): unknown {
 
 const listPageRange = (pages: number) => (pages === 1 ? "list_page 1" : `list_page 1 to ${pages}`);
 
-// The cut note's advice without carrier_group: the way to show every number
-// in the fewest calls. One list_per_page for the whole port when that is
-// fewest; otherwise, per run of groups that page alike, the carrier_group,
-// list_per_page and list_page values.
+// The cut note's advice without carrier_group: of the two plans that show
+// every number, the one with fewer calls (each with its own fewest): one
+// list_per_page for the whole port, or, per run of groups that page alike,
+// the carrier_group, list_per_page and list_page values. A tie goes to the
+// whole port.
 function groupsAdvice(res: unknown, count: number): string {
   const whole = fittingPerPage(res);
   const runs: Array<{ from: number; to: number; fit: ReturnType<typeof fittingPerPage> }> = [];

@@ -166,18 +166,23 @@ function listPageCount(data: unknown, perPage: number): number {
   return 1;
 }
 
-// The largest page size at which every list_page fits the text cap, trying
-// every list_per_page from 50 down to 1, or null when none fits.
+// Of every list_per_page from 1 to 50 at which every list_page fits the text
+// cap, the one needing the fewest list_page calls (on a tie, the larger
+// page size), or null when none fits. A smaller page size can need fewer
+// calls: once an outer list is cut, its items are shown whole.
 export function fittingPerPage(data: unknown): { perPage: number; pages: number } | null {
+  let best: { perPage: number; pages: number } | null = null;
   for (let k = MAX_ITEMS; k >= 1; k--) {
     const pages = listPageCount(data, k);
+    // Only a strictly smaller call count can beat the best so far.
+    if (best && pages >= best.pages) continue;
     let fits = true;
     for (let p = 1; p <= pages && fits; p++) {
       fits = JSON.stringify(pageLists(data, p, k), null, 2).length <= MAX_TEXT_CHARS;
     }
-    if (fits) return { perPage: k, pages };
+    if (fits) best = { perPage: k, pages };
   }
-  return null;
+  return best;
 }
 
 interface ListSpot {

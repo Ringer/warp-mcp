@@ -1209,6 +1209,37 @@ describe("tools match the customer spec", () => {
     await refused("port_get_request", { id: UUID, carrier_group: 0 });
   });
 
+  it("a cut note names the list_per_page with the fewest calls, even when a smaller one wins", () => {
+    // The review's case: the largest list_per_page that fits needs more calls
+    // than a small one that cuts the group list and shows each group whole.
+    const sizes = [37, 10, 11, 10];
+    const data = { data: { groups: sizes.map((n, g) => ({ spid: spidOf(g), tns: Array.from({ length: n }, (_, i) => portTn(g, i)) })) } };
+    const all = sizes.flatMap((n, g) => Array.from({ length: n }, (_, i) => portTn(g, i).tn));
+    // Brute force: calls needed at each list_per_page, or null when a page is cut.
+    const callsAt = (k: number): number | null => {
+      const seen = new Set<string>();
+      for (let p = 1; seen.size < all.length; p++) {
+        const text = (formatResponse(data, { listPage: p, listPerPage: k }).content[0] as { text: string }).text;
+        if (text.includes("[truncated")) return null;
+        const groups = JSON.parse(text).data.groups;
+        for (const g of Array.isArray(groups) ? groups : groups.items) {
+          for (const t of Array.isArray(g.tns) ? g.tns : g.tns.items) seen.add(t.tn);
+        }
+        if (seen.size === all.length) return p;
+      }
+      return null;
+    };
+    const counts = Array.from({ length: 50 }, (_, i) => ({ k: i + 1, n: callsAt(i + 1) })).filter((c) => c.n !== null);
+    const fewest = Math.min(...counts.map((c) => c.n as number));
+    const largest = counts[counts.length - 1];
+    expect(largest.n).toBeGreaterThan(fewest);
+    const text = (formatResponse(data, { listPage: 1 }).content[0] as { text: string }).text;
+    const m = text.match(/with list_per_page (\d+) and list_page 1 to (\d+)\./);
+    expect(m).not.toBeNull();
+    expect(Number(m![2])).toBe(fewest);
+    expect(callsAt(Number(m![1]))).toBe(fewest);
+  });
+
   it("a cut note searches every list_per_page from 1 to 50, not only below the caller's", () => {
     const data = { data: { groups: Array.from({ length: 6 }, (_, g) => ({ spid: spidOf(g), tns: Array.from({ length: 60 }, (_, i) => portTn(g, i)) })) } };
     const first = formatResponse(data, { listPage: 1, listPerPage: 3 }).content[0] as { text: string };
