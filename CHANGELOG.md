@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.3.0
+
+Every tool now matches WARP's published customer OpenAPI spec (`warp-customer.openapi.json`, 171 operations, ringer-warp `bce3db644`). Before this release several tools sent fields the API ignores, so a call could look successful while doing nothing. The tool count rises from 135 to 169. Two operations get no tool: `POST /v1/billing/payment-methods/session` and `POST /v1/billing/payment-methods`. They exist for the portal's card form, which sends the card number straight to the card vault; adding a card stays in the portal.
+
+**Requires the WARP API at ringer-warp `bce3db644` or later (api-gateway `v0.0.0-fc08256`, live 2026-12-08) for every tool, plus the release that ships the campaign-number readiness items (ringer-warp `feat/campaign-numbers-readiness`, api-gateway `TBD`) for `msg_list_campaign_numbers`.** Against an older api-gateway, `msg_list_campaign_numbers` returns bare number strings rather than the item objects described below. The other tools behave as described.
+
+### Breaking changes
+
+- **Brand and campaign inputs are camelCase.** `msg_create_brand`, `msg_update_brand`, `msg_create_campaign` and `msg_update_campaign` take the published `BrandPayload` / `CampaignPayload` field names, for example `displayName`, `companyName`, `entityType`, `taxId`, `primaryContactEmail`, `brandId`, `useCase`, `subUseCases`, `messageFlow` and `sampleMessages`. The old snake_case inputs (`display_name`, `ein`, `usecase`, `sample1`..`sample5`, ...) were bound by nothing in the API and were silently dropped. The new fields `legalName`, `brandRelationship`, `primaryContactName`, `primaryContactPhone`, `affiliateMarketing`, `privacyPolicyUrl`, `termsUrl` and `resellerId` are added. Responses are still snake_case TCR objects.
+- **`cdr_get_dashboard_stats` is removed.** `GET /v1/dashboard/stats` is not a customer operation. Use `cdr_get_statistics` for totals.
+- **`msg_elect_cnp` requires `body`**, the CNP election object, which is passed through unchanged.
+- **`trunk_add_ip_acl` takes `ip_address`, not `ip`.** The API reads `ip_address`, so every earlier add was refused. The entry is an address or CIDR range (IPv4 /24 to /32, or a single IPv6 address) with an optional `netmask` from 0 to 128. The `enabled` input is removed, because the add route has no such field.
+- **Trunk `sip_config` is strict.** On `trunk_create` and `trunk_update` it is the published `CustomerTrunkSIPConfig`, and the tool refuses keys outside it, as the API does. Trunk inputs also carry the spec's limits: name 3 to 100 characters, channels 0 to 100000, CPS 0 to 10000. Endpoint `port` must be 1 to 65535, `priority` 1 to 10 and `weight` 1 to 100.
+- **`port_upload_document` no longer accepts `LOA`.** The document route takes BILL, CSR or OTHER. Upload a signed LOA with the new `port_upload_loa`, or generate one with `port_generate_loa`.
+- **`port_set_group_details` requires `end_user_name`, `business_name`, `btn` and `service_address`**, as the spec does.
+- **`port_create_request` requires `desired_due_date`.**
+- **`port_add_note` offers only `customer` visibility.** `internal` notes are operator-only, and the API refuses them from a customer.
+- **Page sizes are capped at 50**, the most rows a tool result can show without cutting the list. Paging past the cap therefore reaches every row. The caps apply to `num_list` and `num_search` (`size`), `msg_list_campaign_numbers` (`per_page`), and the new `msg_list_numbers`, `num_op_list` and `num_op_list_items` paging. A `page` input now requires 1 or more.
+- **`msg_list_campaign_numbers` items are objects, not strings:** `phone_number` (E.164), `assigned_at` (null when WARP has no record), `messaging_status` (pending, active, failed, suspended, quarantined, rejected, or unknown), `failure_reason`, `retryable`, and `ready_at` (null until active). This needs the readiness release named above.
+- Role inputs carry the spec's limits: `name` 1 to 64 characters, `display_name` 1 to 128, `description` up to 512, and at least one scope.
+
+### New tools
+
+- **Billing:** `bill_get_ledger_statement` (the per-SKU rollup), `bill_get_invoice_pdf`, `bill_get_payments_overview`, `bill_list_payment_methods`, `bill_set_default_payment_method`, `bill_remove_payment_method`, `bill_list_payments`, `bill_get_payment`, `bill_get_payment_receipt`, `bill_pay`, `bill_get_auto_recharge` and `bill_update_auto_recharge`. `bill_pay` charges a real card. It always sends an `Idempotency-Key`: the caller's own, or a generated one that the tool returns.
+- **Number operations:** `num_op_capabilities`, `num_op_list`, `num_op_preview`, `num_op_submit`, `num_op_get`, `num_op_list_items`, `num_op_get_results_csv`, `num_op_retry_preview`, `num_op_get_edit_state` and `num_op_edit`. A preview takes the spec's `selection` and `action` objects unchanged. Submit sends `confirm_count`, and both submit and edit send an `Idempotency-Key`. Also `num_get_pricing`.
+- **Shared 10DLC records:** `msg_list_brand_access_requests`, `msg_list_campaign_access_requests`, `msg_list_claim_requests`, `msg_grant_claim_request`, `msg_deny_claim_request`, `msg_unlink_brand` and `msg_unlink_campaign`.
+- **Porting:** `port_respond_action` answers a port's customer action with its allowed response (a replacement document, fields, a due date, or an acknowledgement). `port_upload_loa` uploads a signed LOA for one carrier group.
+- **Team:** `team_list_invitations`, `team_revoke_invitation` and `team_list_hubspot_contacts`. Sending an invitation is not a customer API operation, so it stays in the portal.
+
+### Other changes
+
+- Binary downloads (`bill_get_invoice_pdf` and `port_download_document`) return an embedded MCP resource: a base64 blob with its MIME type, capped at 10 MB. Before, `port_download_document` decoded the bytes as text.
+- `msg_list_numbers` takes `page` and `per_page` (up to 50). The API returns every number at once, so the tool pages the list locally.
+- `msg_delete_brand` takes `confirm_holders`, which is required after a `CLAIM_HOLDERS_PRESENT` refusal. `msg_nudge_cnp` takes an optional `body`.
+- `net_get_vendor_ips` takes an optional `trunk_id`.
+- `num_list` takes `sort_by` and `sort_order`.
+- `trunk_create` and `trunk_update` take `inbound_dnis_format` and `options_ping_enabled`. `trunk_update` also takes `enabled` and `host_only`. `trunk_update_ip_acl` can change `ip_address` and `netmask`.
+- `port_cancel_request`, `port_activate` and `port_resubmit_request` take an optional `tns` subset. `port_set_group_details` takes `losing_carrier_name`. `port_list_documents` accepts any `doc_type`. `port_validate_request` is marked deprecated: adding TNs starts validation, and `port_revalidate_tns` revalidates.
+- Every description names its route's documented error codes and limits. Examples: `CDR_QUERY_TOO_BROAD`, the CDR export's 93-day span and three-running-exports `RATE_LIMITED`, the trunk IP `details.reason` values and the 409 conflict shape, the 8-endpoint cap (422), `PORT_WINDOW_VIOLATION`, `ASSIGNMENT_BUSY` and `TN_NOT_OWNED`. `cdr_export_csv` no longer quotes a 500,000-row figure, which the spec does not promise; a capped file still ends with a `TRUNCATED` marker. All descriptions stay within 1,024 characters.
+- The in-server knowledge base (the `warp-guide` prompt and server instructions) and the README reflect all of the above.
+
 ## 1.2.0
 
 **Requires the WARP API release that ships teliax/ringer-warp#454, #455 and #456 (api-gateway `v0.0.0-fc08256`, live 2026-12-08)** (per-number bulk outcome codes, `TN_ALREADY_OWNED`, `IDEMPOTENCY_MISMATCH`, single-number replay by Idempotency-Key on assign and release, phone-number-only forwarding, and the voice destination clear and failover removal). Against an older api-gateway, a same-key `num_order` retry after a timeout answers 409 `TN_ALREADY_ASSIGNED` even when the number is on your account, and the bulk per-number codes below are not emitted.

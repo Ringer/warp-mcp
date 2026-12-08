@@ -2,7 +2,7 @@
 
 MCP server for the [Ringer WARP platform](https://warp.ringer.tel) — SIP trunking, phone numbers, porting, messaging/10DLC, billing, and CDR analytics.
 
-Gives AI agents (Claude, Cursor, Copilot, Codex, ChatGPT) full access to the WARP Customer API: 135 tools covering trunk provisioning, number search and ordering, port-in lifecycle, 10DLC brand/campaign registration, SMS sending, invoices, and call-detail analytics.
+Gives AI agents (Claude, Cursor, Copilot, Codex, ChatGPT) full access to the WARP Customer API: 169 tools covering trunk provisioning, number search, ordering and bulk changes, port-in lifecycle, 10DLC brand/campaign registration and number readiness, SMS sending, invoices and card payments, and call-detail analytics.
 
 ## Quick Start
 
