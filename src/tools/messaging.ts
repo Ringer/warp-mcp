@@ -9,7 +9,7 @@ import {
   DESTRUCTIVE_ANNOTATIONS,
 } from "../annotations.js";
 import { isValidUuid } from "../utils/validation.js";
-import { localPagingShape, pageList, listPageInput } from "../utils/paging.js";
+import { localPagingShape, pageList, listPageShape } from "../utils/paging.js";
 
 const page = z
   .number()
@@ -272,11 +272,11 @@ export function registerMessagingTools(
     {
       title: "Get message statistics",
       description:
-        "Get aggregate message counts for your account: totals (total, inbound, outbound, delivered, failed) plus a per-campaign breakdown (by_campaign). Use for a quick health check of messaging volume and delivery. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: NO_ACTIVE_CUSTOMER, UNAUTHORIZED (401); INTERNAL_ERROR (500).",
-      inputSchema: { list_page: listPageInput },
+        "Get aggregate message counts for your account: totals (total, inbound, outbound, delivered, failed) plus a per-campaign breakdown (by_campaign). Use for a quick health check of messaging volume and delivery. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. Errors: NO_ACTIVE_CUSTOMER, UNAUTHORIZED (401); INTERNAL_ERROR (500).",
+      inputSchema: { ...listPageShape },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ list_page }) => formatResponse(await client.get("/v1/messages/stats"), { listPage: list_page ?? 1 })
+    async ({ list_page, list_per_page }) => formatResponse(await client.get("/v1/messages/stats"), { listPage: list_page ?? 1, listPerPage: list_per_page })
   );
 
   // ---------------------------------------------------------------------

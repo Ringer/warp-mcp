@@ -1018,11 +1018,22 @@ describe("tools match the customer spec", () => {
     expect(meta.message).toBe("list_page 9 is past the last page (3) of this list of 120 items.");
   });
 
-  it("a result cut at 40,000 characters suggests a smaller page", async () => {
+  it("a result cut at 40,000 characters names the list_per_page that fits", async () => {
     const big = Array.from({ length: 50 }, (_, i) => ({ id: i, note: "x".repeat(1000) }));
     const sent = await call("trunk_list", {}, { success: true, data: big });
     expect(sent.text).toContain("[truncated");
-    expect(sent.text).toContain("smaller page");
+    const m = sent.text.match(/The cut falls in data at item (\d+) of 50\. Every item of every list is shown, without a cut, with list_per_page (\d+) and list_page 1 to (\d+)\./);
+    expect(m).not.toBeNull();
+    const [, , k, n] = m!.map(Number);
+    const seen = new Set<number>();
+    for (let p = 1; p <= n; p++) {
+      fetchMock.mockReset();
+      const page = await call("trunk_list", { list_page: p, list_per_page: k }, { success: true, data: big });
+      expect(page.text).not.toContain("[truncated");
+      expect(page.query).toEqual({});
+      for (const row of JSON.parse(page.text).data.items) seen.add(row.id);
+    }
+    expect(seen.size).toBe(50);
   });
   it("trunk_list_credential_calls pages its rows locally", async () => {
     const sent = await call("trunk_list_credential_calls", { trunk_id: UUID, cred_id: UUID2, page: 3, per_page: 50 }, { success: true, data: rows(120) });
@@ -1030,5 +1041,116 @@ describe("tools match the customer spec", () => {
     const out = JSON.parse(sent.text);
     expect(out.data).toHaveLength(20);
     expect(out.pagination).toEqual({ page: 3, per_page: 50, total: 120, total_pages: 3 });
+  });
+  // Fix round 3: a port of full-size number records stays reachable.
+  const portTn = (g: number, i: number) => ({
+    tn: String(3035550000 + g * 1000 + i),
+    status: "VALIDATED",
+    lifecycle_status: "READY_FOR_SUBMISSION",
+    validation_status: "VALID",
+    spid: "1234",
+    losing_carrier_name: "Example Losing Carrier Incorporated",
+    lrn: "3035559999",
+    rate_center: "DENVER",
+    state: "CO",
+    ocn: "567G",
+    foc_date: "2027-01-15T00:00:00Z",
+    due_date: "2027-01-15T00:00:00Z",
+    activated_at: null,
+    error_code: "",
+    error_message: "",
+    group_id: `00000000-0000-4000-8000-00000000000${g}`,
+    created_at: "2026-12-01T12:00:00Z",
+    updated_at: "2026-12-02T12:00:00Z",
+    end_user_name: "Example End User With A Long Business Name LLC",
+    service_address: "1234 Example Street, Suite 500, Denver, CO 80202",
+  });
+  // The spec's per-number record printed with indentation is about 775
+  // characters; these must be at least that large to test the real cut.
+  it("the port test records are full size", () => {
+    expect(JSON.stringify({ a: [portTn(0, 0)] }, null, 2).length).toBeGreaterThanOrEqual(775);
+  });
+  const portAnswer = (sizes: number[]) => ({
+    success: true,
+    data: {
+      request: { id: UUID, name: "Move", derived_status: "draft" },
+      project: { id: "P1", total_tns: sizes.reduce((a, b) => a + b, 0) },
+      groups: sizes.map((n, g) => ({ spid: `12${g}4`, tns: Array.from({ length: n }, (_, i) => portTn(g, i)) })),
+      group_state: sizes.map((n, g) => ({ losing_spid: `12${g}4`, tn_count: n })),
+      customer_actions: [{ id: "ACT-1", code: "LOA_REJECTED", allowed_response: "UPLOAD_REPLACEMENT_DOCUMENT", group_id: "G0", tns: ["3035550000"], message: "Upload a new LOA." }],
+      resume: { allowed: true, step: "submit", reason: "" },
+    },
+  });
+
+  async function portBlocks(args: Record<string, unknown>, answer: unknown) {
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue(jsonResponse(answer));
+    const r = await client.callTool({ name: "port_get_request", arguments: { id: UUID, ...args } });
+    const url = new URL(String(fetchMock.mock.calls[0][0]));
+    expect(url.pathname).toBe(`/v1/porting/requests/${UUID}`);
+    expect([...url.searchParams.keys()]).toEqual([]);
+    return (r.content as Array<{ text: string }>).map((c) => c.text);
+  }
+
+  for (const sizes of [[30, 30], [120]]) {
+    it(`port_get_request reaches every number and every customer action (groups ${sizes.join("+")})`, async () => {
+      const answer = portAnswer(sizes);
+      const first = await portBlocks({}, answer);
+      expect(first).toHaveLength(2);
+      expect(first[1]).toContain('"id": "ACT-1"');
+      expect(first[1]).toMatch(/^customer_actions \(all 1, never cut\):/);
+      expect(first[0]).toContain("[truncated");
+      expect(first[0]).toMatch(/The cut falls in data\.groups\[\d+\]\.tns at item \d+ of \d+\./);
+      const m = first[0].match(/with list_per_page (\d+) and list_page 1 to (\d+)\./);
+      expect(m).not.toBeNull();
+      const k = Number(m![1]);
+      const n = Number(m![2]);
+      const seen = new Set<string>();
+      for (let p = 1; p <= n; p++) {
+        const blocks = await portBlocks({ list_page: p, list_per_page: k }, answer);
+        expect(blocks[0]).not.toContain("[truncated");
+        expect(blocks[1]).toContain('"id": "ACT-1"');
+        const data = JSON.parse(blocks[0]).data;
+        expect(data.request.id).toBe(UUID);
+        expect(data.resume.step).toBe("submit");
+        const groups = Array.isArray(data.groups) ? data.groups : data.groups.items;
+        for (const g of groups) {
+          const tns = Array.isArray(g.tns) ? g.tns : g.tns.items;
+          for (const t of tns) seen.add(t.tn);
+        }
+      }
+      expect(seen.size).toBe(sizes.reduce((a, b) => a + b, 0));
+    });
+  }
+
+  it("port_submit_request and port_respond_action show customer_actions whole in their own block", async () => {
+    const actions = Array.from({ length: 3 }, (_, i) => ({ id: `ACT-${i}`, code: "C", allowed_response: "ACKNOWLEDGE", tns: Array.from({ length: 120 }, (_, j) => String(3035550000 + j)) }));
+    for (const [name, args] of [
+      ["port_submit_request", { id: UUID }],
+      ["port_respond_action", { id: UUID, action_id: UUID2, response_type: "ACKNOWLEDGE", acknowledged: true }],
+    ] as const) {
+      fetchMock.mockReset();
+      fetchMock.mockResolvedValue(jsonResponse({ success: true, data: { state: "submitted", customer_actions: actions } }));
+      const r = await client.callTool({ name, arguments: args });
+      const blocks = (r.content as Array<{ text: string }>).map((c) => c.text);
+      expect(blocks, name).toHaveLength(2);
+      expect(JSON.parse(blocks[0]).data.customer_actions, name).toBe("All 3 are in the next block, never cut.");
+      const shown = JSON.parse(blocks[1].slice(blocks[1].indexOf("\n") + 1));
+      expect(shown, name).toEqual(actions);
+    }
+  });
+
+  it("list_per_page is 1 to 50 and is never sent to the API", async () => {
+    await refused("port_get_request", { id: UUID, list_per_page: 0 });
+    await refused("port_get_request", { id: UUID, list_per_page: 51 });
+    const sent = await call("num_op_list", { list_page: 2, list_per_page: 10 }, { success: true, data: { items: [] } });
+    expect(sent.query).toEqual({});
+  });
+  it("the billing:write tools say OAuth connectors cannot use them", async () => {
+    for (const name of ["bill_pay", "bill_update_auto_recharge", "bill_set_default_payment_method", "bill_remove_payment_method"]) {
+      expect(await description(name), name).toContain(
+        "Hosted connectors approved through OAuth cannot use it (403 FORBIDDEN); it needs an API key given billing:write."
+      );
+    }
   });
 });

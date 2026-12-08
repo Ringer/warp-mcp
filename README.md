@@ -51,7 +51,10 @@ No local install needed — connect straight to `https://mcp.warp.ringer.tel/` (
 **Desktop connectors (claude.ai, ChatGPT):** add a custom connector with that URL and
 sign in with your WARP account when prompted — the hosted endpoint authenticates via
 OAuth 2.1 and grants your customer-scoped permissions (excluding admin surfaces, Buzz,
-and API-key management — those stay in the portal).
+API-key management and billing changes). Paying, auto-recharge changes and saved-card
+changes (`bill_pay`, `bill_update_auto_recharge`, `bill_set_default_payment_method`,
+`bill_remove_payment_method`) need `billing:write`, which OAuth grants never carry: use an
+API key given `billing:write` for those.
 
 **Developer / CLI clients:** authenticate with a bearer `rk_` key instead:
 

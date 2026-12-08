@@ -9,7 +9,7 @@ import {
   IDEMPOTENT_WRITE_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
 } from "../annotations.js";
-import { localPagingShape, pageList, listPageInput } from "../utils/paging.js";
+import { localPagingShape, pageList, listPageShape } from "../utils/paging.js";
 
 // GET /v1/billing/ledger takes only `limit` (at most 500), newest first.
 const LEDGER_MAX_ROWS = 500;
@@ -141,12 +141,12 @@ export function registerBillingTools(
     {
       title: "Get an invoice",
       description:
-        "Get one invoice in full: header (number, period, status, totals, balance_due), lines, tax lines and payment applications. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: NO_ACTIVE_CUSTOMER; NOT_FOUND (404, not found or not yours); INTERNAL_ERROR (500).",
-      inputSchema: { list_page: listPageInput, invoice_id: invoiceId },
+        "Get one invoice in full: header (number, period, status, totals, balance_due), lines, tax lines and payment applications. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. Errors: NO_ACTIVE_CUSTOMER; NOT_FOUND (404, not found or not yours); INTERNAL_ERROR (500).",
+      inputSchema: { ...listPageShape, invoice_id: invoiceId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ invoice_id, list_page }) =>
-      formatResponse(await client.get(`/v1/invoices/${invoice_id}`), { listPage: list_page ?? 1 })
+    async ({ invoice_id, list_page, list_per_page }) =>
+      formatResponse(await client.get(`/v1/invoices/${invoice_id}`), { listPage: list_page ?? 1, listPerPage: list_per_page })
   );
 
   server.registerTool(
@@ -188,12 +188,12 @@ export function registerBillingTools(
     {
       title: "Get card payments overview",
       description:
-        'Get the card payments summary: account_type, balance, owed_now and open_invoices, the default card and saved cards, invoice autopay (autopay.disabled_by_ringer is true when Ringer support turned it off), auto-recharge, and the payment limits. Money is a decimal string with two places. When card payments are not available the answer is exactly {"enabled": false}. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: NO_ACTIVE_CUSTOMER; INTERNAL_ERROR (500).',
-      inputSchema: { list_page: listPageInput },
+        'Get the card payments summary: account_type, balance, owed_now and open_invoices, the default card and saved cards, invoice autopay (autopay.disabled_by_ringer is true when Ringer support turned it off), auto-recharge, and the payment limits. Money is a decimal string with two places. When card payments are not available the answer is exactly {"enabled": false}. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. Errors: NO_ACTIVE_CUSTOMER; INTERNAL_ERROR (500).',
+      inputSchema: { ...listPageShape },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ list_page }) =>
-      formatResponse(await client.get("/v1/billing/payments/overview"), { listPage: list_page ?? 1 })
+    async ({ list_page, list_per_page }) =>
+      formatResponse(await client.get("/v1/billing/payments/overview"), { listPage: list_page ?? 1, listPerPage: list_per_page })
   );
 
   server.registerTool(
@@ -214,7 +214,7 @@ export function registerBillingTools(
     {
       title: "Make a card the default",
       description:
-        "Make an active card the default: manual payments, invoice autopay and auto-recharge try it first. Returns your cards. More than 50 cards are cut to 50 here; bill_list_payment_methods pages them. Errors: NO_ACTIVE_CUSTOMER; IMPERSONATION_READ_ONLY (403); INVALID_ID (400); NOT_FOUND (404); CARD_NOT_USABLE; PAYMENTS_UNAVAILABLE (503); INTERNAL_ERROR (500).",
+        "Make an active card the default: manual payments, invoice autopay and auto-recharge try it first. Returns your cards. More than 50 cards are cut to 50 here; bill_list_payment_methods pages them. Hosted connectors approved through OAuth cannot use it (403 FORBIDDEN); it needs an API key given billing:write. Errors: NO_ACTIVE_CUSTOMER; IMPERSONATION_READ_ONLY (403); INVALID_ID (400); NOT_FOUND (404); CARD_NOT_USABLE; PAYMENTS_UNAVAILABLE (503); INTERNAL_ERROR (500).",
       inputSchema: { id: cardId },
       annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
     },
@@ -229,7 +229,7 @@ export function registerBillingTools(
     {
       title: "Remove a saved card",
       description:
-        "Remove a saved card; it is never charged again. Removing the default card while another active card exists needs new_default, the card to make default instead. Removing your last card turns invoice autopay off. Returns your remaining cards. More than 50 cards are cut to 50 here; bill_list_payment_methods pages them. Errors: NO_ACTIVE_CUSTOMER; IMPERSONATION_READ_ONLY (403); INVALID_ID, INVALID_PARAM (400); NOT_FOUND (404); NEW_DEFAULT_REQUIRED; CARD_NOT_USABLE; PAYMENTS_UNAVAILABLE (503); INTERNAL_ERROR (500).",
+        "Remove a saved card; it is never charged again. Removing the default card while another active card exists needs new_default, the card to make default instead. Removing your last card turns invoice autopay off. Returns your remaining cards. More than 50 cards are cut to 50 here; bill_list_payment_methods pages them. Hosted connectors approved through OAuth cannot use it (403 FORBIDDEN); it needs an API key given billing:write. Errors: NO_ACTIVE_CUSTOMER; IMPERSONATION_READ_ONLY (403); INVALID_ID, INVALID_PARAM (400); NOT_FOUND (404); NEW_DEFAULT_REQUIRED; CARD_NOT_USABLE; PAYMENTS_UNAVAILABLE (503); INTERNAL_ERROR (500).",
       inputSchema: {
         id: cardId,
         new_default: z
@@ -299,7 +299,7 @@ export function registerBillingTools(
     {
       title: "Pay by card",
       description:
-        'CHARGES A REAL CARD NOW: confirm amount and card with the user first. amount is a dollar string ("1000.00", $10.00 to $10,000.00) and excludes the 2.5% card fee, which is added (card charged amount + fee; amount credited). invoice_id: paid first (excess to other open invoices, oldest first), else your balance is credited; no payment_method_id: the default card. An Idempotency-Key is always sent (yours or a generated one, returned): a repeat with the same key and request returns the first payment, never charging twice. data.status: succeeded (with the new balance) or processing (do not pay again; the receipt is emailed once it succeeds). Errors: CARD_DECLINED (402, details.payment_id); PAYMENTS_UNAVAILABLE (503, nothing was charged); IDEMPOTENCY_CONFLICT (409, same key, different request); VALIDATION_ERROR, INVALID_PAYLOAD, INVALID_IDEMPOTENCY_KEY, AMOUNT_OUT_OF_RANGE, NOT_FOUND (not your card), CARD_NOT_USABLE, NO_ACTIVE_CARD, INVOICE_NOT_PAYABLE, IMPERSONATION_READ_ONLY, NO_ACTIVE_CUSTOMER, INTERNAL_ERROR.',
+        'CHARGES A REAL CARD NOW: confirm amount and card with the user first. amount is a dollar string ("1000.00", $10.00 to $10,000.00) and excludes the 2.5% card fee, which is added (charged amount + fee; amount credited). invoice_id: paid first (excess to other open invoices), else your balance; no payment_method_id: the default card. An Idempotency-Key is always sent (yours or a generated one, returned): a repeat with the same key and request never charges twice. data.status: succeeded or processing (do not pay again). Hosted connectors approved through OAuth cannot use it (403 FORBIDDEN); it needs an API key given billing:write. Errors: CARD_DECLINED (402, details.payment_id); PAYMENTS_UNAVAILABLE (503, nothing was charged); IDEMPOTENCY_CONFLICT (409, key used for another request); VALIDATION_ERROR, INVALID_PAYLOAD, INVALID_IDEMPOTENCY_KEY, AMOUNT_OUT_OF_RANGE, NOT_FOUND (not your card), CARD_NOT_USABLE, NO_ACTIVE_CARD, INVOICE_NOT_PAYABLE, IMPERSONATION_READ_ONLY, NO_ACTIVE_CUSTOMER, INTERNAL_ERROR.',
       inputSchema: {
         amount: dollars.describe(
           'Amount to credit, a dollar string ("1000.00"), $10.00 to $10,000.00, before the 2.5% card fee'
@@ -358,7 +358,7 @@ export function registerBillingTools(
     {
       title: "Update auto-recharge",
       description:
-        'Turn prepaid auto-recharge on or off, or change it: enabled is required on every call, and threshold and amount are required when it is true. When enabled, the default card is charged amount (plus the 2.5% card fee) whenever the balance falls below threshold, at most once every 15 minutes. threshold and amount are dollar strings with at most two decimals ("250.00"); amount must be $10.00 to $10,000.00, and an active card is required. Prepaid accounts only. A portal session needs a fresh 2FA step-up; an API key does not. Errors: NO_ACTIVE_CUSTOMER; STEP_UP_REQUIRED, IMPERSONATION_READ_ONLY (403); VALIDATION_ERROR, INVALID_PAYLOAD, AMOUNT_OUT_OF_RANGE (400); AUTO_RECHARGE_UNAVAILABLE; NO_ACTIVE_CARD; PAYMENTS_UNAVAILABLE (503); INTERNAL_ERROR (500).',
+        'Turn prepaid auto-recharge on or off, or change it: enabled is required on every call, and threshold and amount are required when it is true. When enabled, the default card is charged amount (plus the 2.5% card fee) whenever the balance falls below threshold, at most once every 15 minutes. threshold and amount are dollar strings with at most two decimals ("250.00"); amount must be $10.00 to $10,000.00, and an active card is required. Prepaid accounts only. A portal session needs a fresh 2FA step-up; an API key does not. Hosted connectors approved through OAuth cannot use it (403 FORBIDDEN); it needs an API key given billing:write. Errors: NO_ACTIVE_CUSTOMER; STEP_UP_REQUIRED, IMPERSONATION_READ_ONLY (403); VALIDATION_ERROR, INVALID_PAYLOAD, AMOUNT_OUT_OF_RANGE (400); AUTO_RECHARGE_UNAVAILABLE; NO_ACTIVE_CARD; PAYMENTS_UNAVAILABLE (503); INTERNAL_ERROR (500).',
       inputSchema: {
         enabled: z
           .boolean()

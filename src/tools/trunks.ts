@@ -9,7 +9,7 @@ import {
   DESTRUCTIVE_ANNOTATIONS,
 } from "../annotations.js";
 import { isValidUuid } from "../utils/validation.js";
-import { localPagingShape, pageList, listPageInput } from "../utils/paging.js";
+import { localPagingShape, pageList, listPageShape } from "../utils/paging.js";
 
 const trunkId = z
   .string()
@@ -186,11 +186,11 @@ export function registerTrunkTools(
     {
       title: "List my trunks",
       description:
-        "List all of your trunk groups, each with its IP ACL entries. Use this first to find a trunk_id for the other trunk_* tools. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: UNAUTHORIZED, INTERNAL_ERROR.",
-      inputSchema: { list_page: listPageInput, ...localPagingShape },
+        "List all of your trunk groups, each with its IP ACL entries. Use this first to find a trunk_id for the other trunk_* tools. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. Errors: UNAUTHORIZED, INTERNAL_ERROR.",
+      inputSchema: { ...listPageShape, ...localPagingShape },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ page, per_page, list_page }) => formatResponse(pageList(await client.get("/v1/trunks"), page, per_page), { listPage: list_page ?? 1 })
+    async ({ page, per_page, list_page, list_per_page }) => formatResponse(pageList(await client.get("/v1/trunks"), page, per_page), { listPage: list_page ?? 1, listPerPage: list_per_page })
   );
 
   server.registerTool(
@@ -198,12 +198,12 @@ export function registerTrunkTools(
     {
       title: "Get a trunk",
       description:
-        "Get one trunk group you own, including its IP ACL entries. Use trunk_list first to find the trunk id. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: UNAUTHORIZED, INVALID_ID, NOT_FOUND.",
-      inputSchema: { list_page: listPageInput, trunk_id: trunkId },
+        "Get one trunk group you own, including its IP ACL entries. Use trunk_list first to find the trunk id. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. Errors: UNAUTHORIZED, INVALID_ID, NOT_FOUND.",
+      inputSchema: { ...listPageShape, trunk_id: trunkId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ trunk_id, list_page }) =>
-      formatResponse(await client.get(`/v1/trunks/${trunk_id}`), { listPage: list_page ?? 1 })
+    async ({ trunk_id, list_page, list_per_page }) =>
+      formatResponse(await client.get(`/v1/trunks/${trunk_id}`), { listPage: list_page ?? 1, listPerPage: list_per_page })
   );
 
   server.registerTool(

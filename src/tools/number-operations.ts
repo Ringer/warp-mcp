@@ -9,7 +9,7 @@ import {
   DESTRUCTIVE_ANNOTATIONS,
 } from "../annotations.js";
 import { isValidUuid } from "../utils/validation.js";
-import { listPageInput } from "../utils/paging.js";
+import { listPageShape } from "../utils/paging.js";
 
 // /v1/number-operations: previewed bulk changes and single-field inline edits
 // to numbers you own, run by a durable worker. The request bodies are the
@@ -168,9 +168,9 @@ export function registerNumberOperationTools(
     {
       title: "List recent number operations",
       description:
-        "List your recent number operations, newest first, each with state (preview, queued, running, completed), action, total, eligible, per-state counts, expires_at and completed_at. Page with cursor: pass next_cursor back until it is null. Up to 50 per page. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: INVALID_PAGE, INVALID_CURSOR (400); NO_ACTIVE_CUSTOMER, FORBIDDEN (403); INTERNAL_ERROR (500).",
+        "List your recent number operations, newest first, each with state (preview, queued, running, completed), action, total, eligible, per-state counts, expires_at and completed_at. Page with cursor: pass next_cursor back until it is null. Up to 50 per page. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. Errors: INVALID_PAGE, INVALID_CURSOR (400); NO_ACTIVE_CUSTOMER, FORBIDDEN (403); INTERNAL_ERROR (500).",
       inputSchema: {
-        list_page: listPageInput,
+        ...listPageShape,
         cursor: z
           .string()
           .optional()
@@ -185,9 +185,9 @@ export function registerNumberOperationTools(
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ list_page, ...query }) =>
+    async ({ list_page, list_per_page, ...query }) =>
       formatResponse(await client.get("/v1/number-operations", query), {
-        listPage: list_page ?? 1,
+        listPage: list_page ?? 1, listPerPage: list_per_page,
       })
   );
 
@@ -244,14 +244,14 @@ export function registerNumberOperationTools(
     {
       title: "Get a number operation",
       description:
-        "Get one number operation: state (preview, queued, running, completed), action, total, eligible, counts per item state (queued, running, succeeded, unchanged, skipped, failed, needs_review), expires_at, completed_at, details_expired (per-number results are kept 90 days) and list_summary. Poll it after num_op_submit or num_op_edit until state is completed. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: INVALID_ID (400); NO_ACTIVE_CUSTOMER, FORBIDDEN (403); OPERATION_UNAVAILABLE (404); INTERNAL_ERROR (500).",
-      inputSchema: { list_page: listPageInput, operation_id: operationId },
+        "Get one number operation: state (preview, queued, running, completed), action, total, eligible, counts per item state (queued, running, succeeded, unchanged, skipped, failed, needs_review), expires_at, completed_at, details_expired (per-number results are kept 90 days) and list_summary. Poll it after num_op_submit or num_op_edit until state is completed. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. Errors: INVALID_ID (400); NO_ACTIVE_CUSTOMER, FORBIDDEN (403); OPERATION_UNAVAILABLE (404); INTERNAL_ERROR (500).",
+      inputSchema: { ...listPageShape, operation_id: operationId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ operation_id, list_page }) =>
+    async ({ operation_id, list_page, list_per_page }) =>
       formatResponse(
         await client.get(`/v1/number-operations/${operation_id}`),
-        { listPage: list_page ?? 1 }
+        { listPage: list_page ?? 1, listPerPage: list_per_page }
       )
   );
 

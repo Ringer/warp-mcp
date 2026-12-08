@@ -1,7 +1,51 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { WarpClient } from "../client.js";
-import { formatResponse, formatBinary, formatOutcomeList } from "../utils/formatting.js";
+import {
+  formatResponse,
+  formatBinary,
+  formatOutcomeList,
+  type ToolResult,
+} from "../utils/formatting.js";
+
+// A port's customer_actions are short, and port_respond_action needs their
+// ids: they are always shown whole, in their own block after the rest of the
+// answer, so neither the 50-item list paging nor the 40,000-character cut
+// can hide them. Any other answer (an error, another shape) is formatted
+// unchanged.
+function withCustomerActions(
+  res: unknown,
+  format: (r: unknown) => ToolResult
+): ToolResult {
+  const env =
+    typeof res === "object" && res !== null && !Array.isArray(res)
+      ? (res as Record<string, unknown>)
+      : null;
+  const data =
+    env && typeof env.data === "object" && env.data !== null && !Array.isArray(env.data)
+      ? (env.data as Record<string, unknown>)
+      : null;
+  if (!env || !data || !Array.isArray(data.customer_actions)) return format(res);
+  const actions = data.customer_actions;
+  const result = format({
+    ...env,
+    data: {
+      ...data,
+      customer_actions:
+        actions.length === 0
+          ? []
+          : `All ${actions.length} are in the next block, never cut.`,
+    },
+  });
+  result.content.push({
+    type: "text",
+    text:
+      actions.length === 0
+        ? "customer_actions: none."
+        : `customer_actions (all ${actions.length}, never cut):\n${JSON.stringify(actions, null, 2)}`,
+  });
+  return result;
+}
 import {
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
@@ -9,7 +53,7 @@ import {
   DESTRUCTIVE_ANNOTATIONS,
 } from "../annotations.js";
 import { isValidUuid, isValidTn } from "../utils/validation.js";
-import { localPagingShape, pageList, listPageInput } from "../utils/paging.js";
+import { localPagingShape, pageList, listPageShape } from "../utils/paging.js";
 
 const portRequestId = z
   .string()
@@ -40,18 +84,18 @@ export function registerPortingTools(
     {
       title: "Preview a port-in",
       description:
-        "Run an instant Telique-backed portability preview for a free-form list of TNs, grouped by current losing-carrier SPID. No project is created — use this BEFORE port_create_request to see which carriers hold the numbers and whether they are portable. For numbers already on-net (WARP-to-WARP), use port_preview_transfer instead. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: NO_ACTIVE_CUSTOMER, INVALID_PAYLOAD, VALIDATION_ERROR, GATEWAY_UNAVAILABLE.",
+        "Run an instant Telique-backed portability preview for a free-form list of TNs, grouped by current losing-carrier SPID. No project is created — use this BEFORE port_create_request to see which carriers hold the numbers and whether they are portable. For numbers already on-net (WARP-to-WARP), use port_preview_transfer instead. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. Errors: NO_ACTIVE_CUSTOMER, INVALID_PAYLOAD, VALIDATION_ERROR, GATEWAY_UNAVAILABLE.",
       inputSchema: {
-        list_page: listPageInput,
+        ...listPageShape,
         tns: tnList.describe(
           "Free-form list of 10-digit telephone numbers to check for portability, e.g. [\"3035551234\", \"7205556789\"]"
         ),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ tns, list_page }) =>
+    async ({ tns, list_page, list_per_page }) =>
       formatResponse(await client.post("/v1/porting/preview", { tns }), {
-        listPage: list_page ?? 1,
+        listPage: list_page ?? 1, listPerPage: list_per_page,
       })
   );
 
@@ -97,12 +141,14 @@ export function registerPortingTools(
     {
       title: "Get a port-in request",
       description:
-        "Get one port-in request: the WARP mirror row, the live TNIQ project, the off-net carrier groups with their state, customer_actions (things you must answer with port_respond_action, each with its allowed_response) and resume (the earliest incomplete step). Also reconciles any ACTIVATED TNs into inventory (idempotent). Use this as the primary status view for a port; for the lighter progress snapshot use port_get_progress. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, CONFLICT.",
-      inputSchema: { list_page: listPageInput, id: portRequestId },
+        "Get one port-in request: the WARP mirror row, the live TNIQ project, the off-net carrier groups with their state, customer_actions (things you must answer with port_respond_action, each with its allowed_response) and resume (the earliest incomplete step). Also reconciles any ACTIVATED TNs into inventory (idempotent). Use this as the primary status view for a port; for the lighter progress snapshot use port_get_progress. customer_actions are shown whole in their own block after the JSON, never cut. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. If the output is cut at 40,000 characters, the cut note names the list_per_page and list_page range that show every number. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, CONFLICT.",
+      inputSchema: { ...listPageShape, id: portRequestId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ id, list_page }) =>
-      formatResponse(await client.get(`/v1/porting/requests/${id}`), { listPage: list_page ?? 1 })
+    async ({ id, list_page, list_per_page }) =>
+      withCustomerActions(await client.get(`/v1/porting/requests/${id}`), (r) =>
+        formatResponse(r, { listPage: list_page ?? 1, listPerPage: list_per_page })
+      )
   );
 
   server.registerTool(
@@ -182,12 +228,15 @@ export function registerPortingTools(
     {
       title: "Submit a port-in request",
       description:
-        "Submit the port to NPAC. Gated on (1) every off-net SPID group having a current LOA (generate one with port_generate_loa or upload with port_upload_document) and (2) the project being submittable (validate first with port_validate_request). Requires step-up MFA. On the LOA gate a 409 CONFLICT is returned whose error.details has reason=\"loa_required\" and groups=[{spid, tn_count, reason: \"missing\"|\"stale\"}]; other 409s carry error.details.reason from the submit blocker. After submitting, track with port_get_progress and port_get_statistics. A customer_actions TN list longer than 50 is cut to 50 here; port_get_request with list_page shows the rest. Errors: NOT_FOUND, CONFLICT, TNIQ_ERROR.",
+        "Submit the port to NPAC. Gated on (1) every off-net SPID group having a current LOA (generate one with port_generate_loa or upload with port_upload_document) and (2) the project being submittable (validate first with port_validate_request). Requires step-up MFA. On the LOA gate a 409 CONFLICT is returned whose error.details has reason=\"loa_required\" and groups=[{spid, tn_count, reason: \"missing\"|\"stale\"}]; other 409s carry error.details.reason from the submit blocker. After submitting, track with port_get_progress and port_get_statistics. customer_actions are shown whole in their own block after the JSON, never cut. Errors: NOT_FOUND, CONFLICT, TNIQ_ERROR.",
       inputSchema: { id: portRequestId },
       annotations: WRITE_ANNOTATIONS,
     },
     async ({ id }) =>
-      formatResponse(await client.post(`/v1/porting/requests/${id}/submit`))
+      withCustomerActions(
+        await client.post(`/v1/porting/requests/${id}/submit`),
+        (r) => formatResponse(r)
+      )
   );
 
   server.registerTool(
@@ -195,7 +244,7 @@ export function registerPortingTools(
     {
       title: "Answer a port customer action",
       description:
-        "Complete one of a port's current customer_actions (port_get_request), using exactly its allowed_response as response_type: UPLOAD_REPLACEMENT_DOCUMENT with document_id (a document you uploaded, e.g. with port_upload_loa); UPDATE_FIELDS with fields (keys accountNumber, pin, endUserName, businessName, serviceAddress); CHANGE_DUE_DATE with desired_due_date (YYYY-MM-DD); ACKNOWLEDGE with acknowledged true. Returns the managed port state with its remaining customer_actions. A portal session needs step-up MFA. A customer_actions TN list longer than 50 is cut to 50 here; port_get_request with list_page shows the rest. Errors: INVALID_ID, INVALID_PAYLOAD (400); CONFLICT (409, the response does not fit the action or the action is no longer current; details.reason when known); TNIQ_ERROR (502); GATEWAY_UNAVAILABLE (503).",
+        "Complete one of a port's current customer_actions (port_get_request), using exactly its allowed_response as response_type: UPLOAD_REPLACEMENT_DOCUMENT with document_id (a document you uploaded, e.g. with port_upload_loa); UPDATE_FIELDS with fields (keys accountNumber, pin, endUserName, businessName, serviceAddress); CHANGE_DUE_DATE with desired_due_date (YYYY-MM-DD); ACKNOWLEDGE with acknowledged true. Returns the managed port state with its remaining customer_actions. A portal session needs step-up MFA. customer_actions are shown whole in their own block after the JSON, never cut. Errors: INVALID_ID, INVALID_PAYLOAD (400); CONFLICT (409, the response does not fit the action or the action is no longer current; details.reason when known); TNIQ_ERROR (502); GATEWAY_UNAVAILABLE (503).",
       inputSchema: {
         id: portRequestId,
         action_id: z
@@ -235,11 +284,12 @@ export function registerPortingTools(
       annotations: WRITE_ANNOTATIONS,
     },
     async ({ id, action_id, ...body }) =>
-      formatResponse(
+      withCustomerActions(
         await client.post(
           `/v1/porting/requests/${id}/actions/${action_id}/respond`,
           body
-        )
+        ),
+        (r) => formatResponse(r)
       )
   );
 
@@ -382,14 +432,14 @@ export function registerPortingTools(
     {
       title: "Get port-in error groups",
       description:
-        "Get the TNIQ validation/port error groups for the project. Use after port_validate_request or a rejected submission to see what's blocking the port, then resolve with port_auto_fix (pass an error_group_id) or port_set_group_details. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: NOT_FOUND, TNIQ_ERROR.",
-      inputSchema: { list_page: listPageInput, ...localPagingShape, id: portRequestId },
+        "Get the TNIQ validation/port error groups for the project. Use after port_validate_request or a rejected submission to see what's blocking the port, then resolve with port_auto_fix (pass an error_group_id) or port_set_group_details. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. Errors: NOT_FOUND, TNIQ_ERROR.",
+      inputSchema: { ...listPageShape, ...localPagingShape, id: portRequestId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ id, page, per_page, list_page }) =>
+    async ({ id, page, per_page, list_page, list_per_page }) =>
       formatResponse(
         pageList(await client.get(`/v1/porting/requests/${id}/error-groups`), page, per_page),
-        { listPage: list_page ?? 1 }
+        { listPage: list_page ?? 1, listPerPage: list_per_page }
       )
   );
 
@@ -769,19 +819,19 @@ export function registerPortingTools(
     {
       title: "Preview an on-net transfer",
       description:
-        "For a free-form TN list, report which numbers are on-net (an active WARP assignment) and eligible for on-net transfer between WARP tenants (no NPAC port needed). The owning customer's BAN is masked. Per-TN ineligibility reasons: not_in_warp_inventory, already_yours, poi_locked, lookup_failed. Use before port_execute_transfer; for off-net numbers use port_preview instead. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: NO_ACTIVE_CUSTOMER, INVALID_PAYLOAD, VALIDATION_ERROR.",
+        "For a free-form TN list, report which numbers are on-net (an active WARP assignment) and eligible for on-net transfer between WARP tenants (no NPAC port needed). The owning customer's BAN is masked. Per-TN ineligibility reasons: not_in_warp_inventory, already_yours, poi_locked, lookup_failed. Use before port_execute_transfer; for off-net numbers use port_preview instead. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. Errors: NO_ACTIVE_CUSTOMER, INVALID_PAYLOAD, VALIDATION_ERROR.",
       inputSchema: {
-        list_page: listPageInput,
+        ...listPageShape,
         tns: tnList.describe(
           "Free-form list of 10-digit telephone numbers to check for on-net transfer eligibility"
         ),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ tns, list_page }) =>
+    async ({ tns, list_page, list_per_page }) =>
       formatResponse(
         await client.post("/v1/porting/transfer/preview", { tns }),
-        { listPage: list_page ?? 1 }
+        { listPage: list_page ?? 1, listPerPage: list_per_page }
       )
   );
 

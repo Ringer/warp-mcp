@@ -6,7 +6,7 @@ import { READ_ONLY_ANNOTATIONS } from "../annotations.js";
 import { isValidUuid } from "../utils/validation.js";
 import { VERSION } from "../version.js";
 import { DEFAULT_API_URL } from "../config.js";
-import { localPagingShape, pageList, listPageInput } from "../utils/paging.js";
+import { localPagingShape, pageList, listPageShape } from "../utils/paging.js";
 
 const customerId = z
   .string()
@@ -90,11 +90,11 @@ export function registerAccountTools(
     {
       title: "List permission scope catalog",
       description:
-        "List every permission scope in the WARP platform registry, grouped by category. Use when building or editing team roles or API keys to see what scopes exist. Requires the team:read scope. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: INTERNAL_ERROR (500).",
-      inputSchema: { list_page: listPageInput },
+        "List every permission scope in the WARP platform registry, grouped by category. Use when building or editing team roles or API keys to see what scopes exist. Requires the team:read scope. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. Errors: INTERNAL_ERROR (500).",
+      inputSchema: { ...listPageShape },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ list_page }) => formatResponse(await client.get("/v1/scopes"), { listPage: list_page ?? 1 })
+    async ({ list_page, list_per_page }) => formatResponse(await client.get("/v1/scopes"), { listPage: list_page ?? 1, listPerPage: list_per_page })
   );
 
   server.registerTool(
@@ -133,9 +133,9 @@ export function registerAccountTools(
     {
       title: "List API keys",
       description:
-        "List your API keys with their scopes and prefixes (secrets are never returned). include_revoked (default false) adds revoked keys. Requires the api_keys:read scope. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: FORBIDDEN (403); INTERNAL_ERROR (500).",
+        "List your API keys with their scopes and prefixes (secrets are never returned). include_revoked (default false) adds revoked keys. Requires the api_keys:read scope. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. Errors: FORBIDDEN (403); INTERNAL_ERROR (500).",
       inputSchema: {
-        list_page: listPageInput,
+        ...listPageShape,
         ...localPagingShape,
         customer_id: customerId,
         include_revoked: z
@@ -145,12 +145,12 @@ export function registerAccountTools(
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ customer_id, include_revoked, page, per_page, list_page }) =>
+    async ({ customer_id, include_revoked, page, per_page, list_page, list_per_page }) =>
       formatResponse(
         pageList(await client.get(`/v1/customers/${customer_id}/api-keys`, {
           include_revoked,
         }), page, per_page),
-        { listPage: list_page ?? 1 }
+        { listPage: list_page ?? 1, listPerPage: list_per_page }
       )
   );
 
@@ -159,9 +159,9 @@ export function registerAccountTools(
     {
       title: "Get an API key",
       description:
-        "Get one API key's metadata and scopes by key UUID (data: key, scopes; never the secret). Use to inspect a key found via key_list. Requires the api_keys:read scope. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: INVALID_ID (400); NOT_FOUND (404); INTERNAL_ERROR (500).",
+        "Get one API key's metadata and scopes by key UUID (data: key, scopes; never the secret). Use to inspect a key found via key_list. Requires the api_keys:read scope. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. Errors: INVALID_ID (400); NOT_FOUND (404); INTERNAL_ERROR (500).",
       inputSchema: {
-        list_page: listPageInput,
+        ...listPageShape,
         customer_id: customerId,
         key_id: z
           .string()
@@ -170,10 +170,10 @@ export function registerAccountTools(
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ customer_id, key_id, list_page }) =>
+    async ({ customer_id, key_id, list_page, list_per_page }) =>
       formatResponse(
         await client.get(`/v1/customers/${customer_id}/api-keys/${key_id}`),
-        { listPage: list_page ?? 1 }
+        { listPage: list_page ?? 1, listPerPage: list_per_page }
       )
   );
 

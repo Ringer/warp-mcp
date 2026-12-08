@@ -73,17 +73,30 @@ export function pageList(
   return { ...env, data: { ...data, [key]: items, pagination } };
 }
 
-// For record tools whose result holds lists that can exceed 50 items (an
-// invoice's lines, a port's TNs per carrier group): which 50 of each such
-// list to show. Passed to formatResponse as { listPage }.
+// For record tools whose result holds lists that can be long (an invoice's
+// lines, a port's TNs per carrier group): which page of each such list to
+// show, and how many items a page holds. Passed to formatResponse as
+// { listPage, listPerPage }.
 export const listPageInput = z
   .number()
   .int()
   .min(1)
   .optional()
   .describe(
-    "For lists inside the result longer than 50 items: which 50 to show, 1-based (default 1). Each cut list carries _meta with its total and list_pages."
+    "For lists inside the result longer than list_per_page: which page to show, 1-based (default 1). Each cut list carries _meta with its total and list_pages."
   );
 
+export const listPerPageInput = z
+  .number()
+  .int()
+  .min(1)
+  .max(LOCAL_PAGE_CAP)
+  .optional()
+  .describe(
+    "Items per page for list_page, 1-50 (default 50). Use a smaller value when the output is cut at 40,000 characters; the cut note names the value that fits."
+  );
+
+export const listPageShape = { list_page: listPageInput, list_per_page: listPerPageInput };
+
 export const LIST_PAGE_NOTE =
-  "A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50.";
+  "A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page.";
