@@ -924,4 +924,111 @@ describe("tools match the customer spec", () => {
     expect(sent.path).toBe("/v1/numbers/search");
     expect(sent.query).toMatchObject({ npa: "303", size: "50", page: "2" });
   });
+  // -------------------------------------------------------------------
+  // Fix round 2: per-number outcomes are never cut; previews take list_page
+  // -------------------------------------------------------------------
+
+  const tn = (i: number) => String(3035550000 + i);
+
+  async function callBlocks(name: string, args: Record<string, unknown>, response: unknown) {
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue(jsonResponse(response));
+    const r = await client.callTool({ name, arguments: args });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    return {
+      isError: Boolean(r.isError),
+      blocks: (r.content as Array<{ type: string; text: string }>).map((c) => c.text),
+      init: fetchMock.mock.calls[0][1] as RequestInit,
+      url: String(fetchMock.mock.calls[0][0]),
+    };
+  }
+
+  it("port_execute_transfer shows every per-number result and summarises every failure", async () => {
+    const items = Array.from({ length: 120 }, (_, i) =>
+      i % 3 === 2
+        ? { tn: tn(i), transferred: false, reason: i > 60 ? "invalid_pin" : "poi_locked" }
+        : { tn: tn(i), transferred: true, reason: "" }
+    );
+    const { blocks, init, url } = await callBlocks(
+      "port_execute_transfer",
+      { items: [{ tn: tn(0), pin: "1234" }] },
+      { success: true, data: items }
+    );
+    expect(new URL(url).pathname).toBe("/v1/porting/transfer");
+    expect(init.method).toBe("POST");
+    expect(blocks).toHaveLength(2);
+    const json = JSON.parse(blocks[0]);
+    expect(json.data).toHaveLength(120);
+    expect(blocks[1]).toContain("total 120, transferred 80, failed 40");
+    expect(blocks[1]).toContain("invalid_pin (20): ");
+    expect(blocks[1]).toContain(tn(119));
+    expect(blocks[1]).toContain("poi_locked (20): ");
+  });
+
+  it("msg_unlink_brand and msg_unlink_campaign never cut removed or failed numbers", async () => {
+    for (const [name, path] of [
+      ["msg_unlink_brand", "/v1/messaging/brands/B1/unlink"],
+      ["msg_unlink_campaign", "/v1/messaging/campaigns/B1/unlink"],
+    ]) {
+      const removed = Array.from({ length: 60 }, (_, i) => tn(i));
+      const failed = Array.from({ length: 55 }, (_, i) => ({
+        tn: tn(100 + i),
+        reason: "upstream_busy",
+        retryable: true,
+        message: "Try again shortly.",
+      }));
+      const { blocks, url } = await callBlocks(name, { id: "B1" }, {
+        success: true,
+        data: { left: false, message: "Some numbers could not come off.", removed, failed, truncated: false },
+      });
+      expect(new URL(url).pathname, name).toBe(path);
+      expect(blocks, name).toHaveLength(2);
+      const data = JSON.parse(blocks[0]).data;
+      expect(data.removed, name).toHaveLength(60);
+      expect(data.failed, name).toHaveLength(55);
+      expect(blocks[1], name).toContain("removed 60, failed 55");
+      expect(blocks[1], name).toContain("left: false");
+      expect(blocks[1], name).toContain(tn(154));
+    }
+  });
+
+  it("port_preview_transfer and port_preview take list_page", async () => {
+    const rows = Array.from({ length: 120 }, (_, i) => ({ tn: tn(i), on_net: true, eligible: true, reason: "", owning_customer_ban: "****" }));
+    const pt = await callBlocks("port_preview_transfer", { tns: [tn(0)], list_page: 3 }, { success: true, data: rows });
+    expect(JSON.parse(pt.init.body as string)).toEqual({ tns: [tn(0)] });
+    const out = JSON.parse(pt.blocks[0]).data;
+    expect(out.items.map((r: { tn: string }) => r.tn)).toEqual(rows.slice(100).map((r) => r.tn));
+    expect(out._meta).toMatchObject({ total: 120, list_page: 3, list_pages: 3 });
+    const tns = Array.from({ length: 120 }, (_, i) => tn(i));
+    const pp = await callBlocks("port_preview", { tns: [tn(0)], list_page: 2 }, {
+      success: true,
+      data: { tn_count: 120, groups: [{ spid: "1234", carrier: "X", on_net: false, portable: true, portable_unknown: false, tns }] },
+    });
+    expect(JSON.parse(pp.init.body as string)).toEqual({ tns: [tn(0)] });
+    const g = JSON.parse(pp.blocks[0]).data.groups[0].tns;
+    expect(g.items).toEqual(tns.slice(50, 100));
+    expect(g._meta).toMatchObject({ list_page: 2, list_pages: 3 });
+  });
+
+  it("list_page past the last page says so", async () => {
+    const lines = rows(120);
+    const sent = await call("bill_get_invoice", { invoice_id: UUID, list_page: 9 }, { success: true, data: { lines } });
+    const meta = JSON.parse(sent.text).data.lines._meta;
+    expect(meta.returned).toBe(0);
+    expect(meta.message).toBe("list_page 9 is past the last page (3) of this list of 120 items.");
+  });
+
+  it("a result cut at 40,000 characters suggests a smaller page", async () => {
+    const big = Array.from({ length: 50 }, (_, i) => ({ id: i, note: "x".repeat(1000) }));
+    const sent = await call("trunk_list", {}, { success: true, data: big });
+    expect(sent.text).toContain("[truncated");
+    expect(sent.text).toContain("smaller page");
+  });
+  it("trunk_list_credential_calls pages its rows locally", async () => {
+    const sent = await call("trunk_list_credential_calls", { trunk_id: UUID, cred_id: UUID2, page: 3, per_page: 50 }, { success: true, data: rows(120) });
+    expect(sent.query).toEqual({});
+    const out = JSON.parse(sent.text);
+    expect(out.data).toHaveLength(20);
+    expect(out.pagination).toEqual({ page: 3, per_page: 50, total: 120, total_pages: 3 });
+  });
 });

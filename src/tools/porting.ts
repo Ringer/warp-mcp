@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { WarpClient } from "../client.js";
-import { formatResponse, formatBinary } from "../utils/formatting.js";
+import { formatResponse, formatBinary, formatOutcomeList } from "../utils/formatting.js";
 import {
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
@@ -40,16 +40,19 @@ export function registerPortingTools(
     {
       title: "Preview a port-in",
       description:
-        "Run an instant Telique-backed portability preview for a free-form list of TNs, grouped by current losing-carrier SPID. No project is created — use this BEFORE port_create_request to see which carriers hold the numbers and whether they are portable. For numbers already on-net (WARP-to-WARP), use port_preview_transfer instead. Errors: NO_ACTIVE_CUSTOMER, INVALID_PAYLOAD, VALIDATION_ERROR, GATEWAY_UNAVAILABLE.",
+        "Run an instant Telique-backed portability preview for a free-form list of TNs, grouped by current losing-carrier SPID. No project is created — use this BEFORE port_create_request to see which carriers hold the numbers and whether they are portable. For numbers already on-net (WARP-to-WARP), use port_preview_transfer instead. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: NO_ACTIVE_CUSTOMER, INVALID_PAYLOAD, VALIDATION_ERROR, GATEWAY_UNAVAILABLE.",
       inputSchema: {
+        list_page: listPageInput,
         tns: tnList.describe(
           "Free-form list of 10-digit telephone numbers to check for portability, e.g. [\"3035551234\", \"7205556789\"]"
         ),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ tns }) =>
-      formatResponse(await client.post("/v1/porting/preview", { tns }))
+    async ({ tns, list_page }) =>
+      formatResponse(await client.post("/v1/porting/preview", { tns }), {
+        listPage: list_page ?? 1,
+      })
   );
 
   server.registerTool(
@@ -179,7 +182,7 @@ export function registerPortingTools(
     {
       title: "Submit a port-in request",
       description:
-        "Submit the port to NPAC. Gated on (1) every off-net SPID group having a current LOA (generate one with port_generate_loa or upload with port_upload_document) and (2) the project being submittable (validate first with port_validate_request). Requires step-up MFA. On the LOA gate a 409 CONFLICT is returned whose error.details has reason=\"loa_required\" and groups=[{spid, tn_count, reason: \"missing\"|\"stale\"}]; other 409s carry error.details.reason from the submit blocker. After submitting, track with port_get_progress and port_get_statistics. Errors: NOT_FOUND, CONFLICT, TNIQ_ERROR.",
+        "Submit the port to NPAC. Gated on (1) every off-net SPID group having a current LOA (generate one with port_generate_loa or upload with port_upload_document) and (2) the project being submittable (validate first with port_validate_request). Requires step-up MFA. On the LOA gate a 409 CONFLICT is returned whose error.details has reason=\"loa_required\" and groups=[{spid, tn_count, reason: \"missing\"|\"stale\"}]; other 409s carry error.details.reason from the submit blocker. After submitting, track with port_get_progress and port_get_statistics. A customer_actions TN list longer than 50 is cut to 50 here; port_get_request with list_page shows the rest. Errors: NOT_FOUND, CONFLICT, TNIQ_ERROR.",
       inputSchema: { id: portRequestId },
       annotations: WRITE_ANNOTATIONS,
     },
@@ -192,7 +195,7 @@ export function registerPortingTools(
     {
       title: "Answer a port customer action",
       description:
-        "Complete one of a port's current customer_actions (port_get_request), using exactly its allowed_response as response_type: UPLOAD_REPLACEMENT_DOCUMENT with document_id (a document you uploaded, e.g. with port_upload_loa); UPDATE_FIELDS with fields (keys accountNumber, pin, endUserName, businessName, serviceAddress); CHANGE_DUE_DATE with desired_due_date (YYYY-MM-DD); ACKNOWLEDGE with acknowledged true. Returns the managed port state with its remaining customer_actions. A portal session needs step-up MFA. Errors: INVALID_ID, INVALID_PAYLOAD (400); CONFLICT (409, the response does not fit the action or the action is no longer current; details.reason when known); TNIQ_ERROR (502); GATEWAY_UNAVAILABLE (503).",
+        "Complete one of a port's current customer_actions (port_get_request), using exactly its allowed_response as response_type: UPLOAD_REPLACEMENT_DOCUMENT with document_id (a document you uploaded, e.g. with port_upload_loa); UPDATE_FIELDS with fields (keys accountNumber, pin, endUserName, businessName, serviceAddress); CHANGE_DUE_DATE with desired_due_date (YYYY-MM-DD); ACKNOWLEDGE with acknowledged true. Returns the managed port state with its remaining customer_actions. A portal session needs step-up MFA. A customer_actions TN list longer than 50 is cut to 50 here; port_get_request with list_page shows the rest. Errors: INVALID_ID, INVALID_PAYLOAD (400); CONFLICT (409, the response does not fit the action or the action is no longer current; details.reason when known); TNIQ_ERROR (502); GATEWAY_UNAVAILABLE (503).",
       inputSchema: {
         id: portRequestId,
         action_id: z
@@ -766,17 +769,19 @@ export function registerPortingTools(
     {
       title: "Preview an on-net transfer",
       description:
-        "For a free-form TN list, report which numbers are on-net (an active WARP assignment) and eligible for on-net transfer between WARP tenants (no NPAC port needed). The owning customer's BAN is masked. Per-TN ineligibility reasons: not_in_warp_inventory, already_yours, poi_locked, lookup_failed. Use before port_execute_transfer; for off-net numbers use port_preview instead. Errors: NO_ACTIVE_CUSTOMER, INVALID_PAYLOAD, VALIDATION_ERROR.",
+        "For a free-form TN list, report which numbers are on-net (an active WARP assignment) and eligible for on-net transfer between WARP tenants (no NPAC port needed). The owning customer's BAN is masked. Per-TN ineligibility reasons: not_in_warp_inventory, already_yours, poi_locked, lookup_failed. Use before port_execute_transfer; for off-net numbers use port_preview instead. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: NO_ACTIVE_CUSTOMER, INVALID_PAYLOAD, VALIDATION_ERROR.",
       inputSchema: {
+        list_page: listPageInput,
         tns: tnList.describe(
           "Free-form list of 10-digit telephone numbers to check for on-net transfer eligibility"
         ),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ tns }) =>
+    async ({ tns, list_page }) =>
       formatResponse(
-        await client.post("/v1/porting/transfer/preview", { tns })
+        await client.post("/v1/porting/transfer/preview", { tns }),
+        { listPage: list_page ?? 1 }
       )
   );
 
@@ -785,7 +790,7 @@ export function registerPortingTools(
     {
       title: "Execute an on-net transfer",
       description:
-        "Transfer on-net numbers between WARP tenants without an NPAC port. Each item authorizes with the current owner's port-out PIN; items succeed or fail INDEPENDENTLY within an HTTP 200 response — check per-TN results. Per-TN failure reasons: not_in_warp_inventory, already_yours, poi_locked, invalid_pin, pin_locked, lookup_failed, transfer_failed, invalid_tn. Preview eligibility first with port_preview_transfer. Requires step-up MFA. Errors: NO_ACTIVE_CUSTOMER, INVALID_PAYLOAD.",
+        "Transfer on-net numbers between WARP tenants without an NPAC port. Each item authorizes with the current owner's port-out PIN; items succeed or fail INDEPENDENTLY within an HTTP 200 response — check per-TN results (data: tn, transferred, reason). Every result is shown, never cut at 50; a summary block after the JSON lists the counts and every number not transferred by reason. Per-TN failure reasons: not_in_warp_inventory, already_yours, poi_locked, invalid_pin, pin_locked, lookup_failed, transfer_failed, invalid_tn. Preview eligibility first with port_preview_transfer. Requires step-up MFA. Errors: NO_ACTIVE_CUSTOMER, INVALID_PAYLOAD.",
       inputSchema: {
         items: z
           .array(
@@ -806,7 +811,10 @@ export function registerPortingTools(
       annotations: WRITE_ANNOTATIONS,
     },
     async ({ items }) =>
-      formatResponse(await client.post("/v1/porting/transfer", { items }))
+      formatOutcomeList(
+        await client.post("/v1/porting/transfer", { items }),
+        "transfer"
+      )
   );
 
   // ---------------------------------------------------------------------

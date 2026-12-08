@@ -77,7 +77,7 @@ export function formatResponse(
 }
 
 const DEFAULT_TRUNCATION_HINT =
-  "Narrow the date range or filters to reduce output.";
+  "Narrow the date range or filters, or ask for a smaller page (per_page, size or limit) if the tool has one.";
 
 function truncateText(text: string, hint = DEFAULT_TRUNCATION_HINT): string {
   if (text.length <= MAX_TEXT_CHARS) return text;
@@ -100,7 +100,9 @@ function truncateArrays(
       const totalPages = Math.ceil(data.length / maxItems);
       const omitted = data.length - shown.length;
       const message =
-        listPage === undefined
+        listPage !== undefined && shown.length === 0
+          ? `list_page ${page} is past the last page (${totalPages}) of this list of ${data.length} items.`
+          : listPage === undefined
           ? `Showing the first ${maxItems} of ${data.length} items; ${omitted} omitted from this output. Narrow the request, or use the tool's paging inputs if it has any.`
           : `Showing items ${shown.length ? start + 1 : 0}-${start + shown.length} of ${data.length} (list_page ${page} of ${totalPages}); ${omitted} omitted from this output. Call again with another list_page to see the rest.`;
       return {
@@ -138,7 +140,7 @@ function truncateArrays(
 // can tell what happened to every number even when the JSON is cut.
 // ---------------------------------------------------------------------------
 
-export type OutcomeKind = "bulk" | "attach" | "detach";
+export type OutcomeKind = "bulk" | "attach" | "detach" | "transfer" | "unlink";
 
 const SUMMARY_CUT_NOTE =
   "Full results truncated; the summary above is complete.";
@@ -148,6 +150,10 @@ const JSON_CUT_HINT: Record<OutcomeKind, string> = {
     "The summary in the next block is complete: it gives the counts, the statuses, every moved number and every failed number.",
   detach:
     "The summary in the next block is complete: it gives the counts and every failed number.",
+  transfer:
+    "The summary in the next block is complete: it gives the counts and every number that was not transferred, by reason.",
+  unlink:
+    "The summary in the next block is complete: it gives left, the counts and every failed number.",
 };
 
 type Obj = Record<string, unknown>;
@@ -298,6 +304,52 @@ function campaignSummary(data: unknown, kind: "attach" | "detach"): string[] | n
   return lines;
 }
 
+// On-net transfer: { data: [{ tn, transferred, reason }] }.
+function transferSummary(data: unknown): string[] | null {
+  const items = isObj(data) && Array.isArray(data.data) ? objList(data.data) : null;
+  if (!items) return null;
+  const failed = items.filter((i) => i.transferred !== true);
+  const lines = [
+    `Summary of every result (built from the full response, never shortened): total ${items.length}, transferred ${items.length - failed.length}, failed ${failed.length}.`,
+  ];
+  if (failed.length === 0) {
+    lines.push("Numbers not transferred: none.");
+    return lines;
+  }
+  const byReason = new Map<string, string[]>();
+  for (const f of failed) {
+    const reason = f.reason ? String(f.reason) : "failed";
+    const tns = byReason.get(reason) ?? [];
+    tns.push(String(f.tn));
+    byReason.set(reason, tns);
+  }
+  lines.push(`Numbers not transferred (all ${failed.length}), by reason (reason (count): numbers):`);
+  for (const [reason, tns] of byReason) {
+    lines.push(`${reason} (${tns.length}): ${tns.join(", ")}`);
+  }
+  return lines;
+}
+
+// Brand/campaign unlink: { data: { left, message, removed, failed, truncated } }.
+function unlinkSummary(data: unknown): string[] | null {
+  const root = isObj(data) && isObj(data.data) ? data.data : null;
+  if (!root) return null;
+  const lines = campaignSummary(root, "detach");
+  if (!lines) return null;
+  lines.splice(
+    1,
+    0,
+    `left: ${String(root.left)}${root.left === false ? " (this account still shares the record; try again)" : ""}.`
+  );
+  if (typeof root.message === "string" && root.message !== "") {
+    lines.splice(2, 0, `message: ${root.message}`);
+  }
+  if (root.truncated === true) {
+    lines.push("truncated: true (the API listed only part of the numbers; see message).");
+  }
+  return lines;
+}
+
 // Formats a per-number outcome list: the JSON block (never cut at 50
 // items, single-line so more entries fit, still subject to the 40,000-
 // character text cap) followed by a summary
@@ -307,7 +359,14 @@ export function formatOutcomeList(data: unknown, kind: OutcomeKind): ToolResult 
   if (isErrorResponse(data) || typeof data === "string") {
     return formatResponse(data);
   }
-  const lines = kind === "bulk" ? bulkSummary(data) : campaignSummary(data, kind);
+  const lines =
+    kind === "bulk"
+      ? bulkSummary(data)
+      : kind === "transfer"
+        ? transferSummary(data)
+        : kind === "unlink"
+          ? unlinkSummary(data)
+          : campaignSummary(data, kind);
   const text = JSON.stringify(truncateArrays(data, Infinity));
   if (!lines) {
     return { content: [{ type: "text", text: truncateText(text) }] };

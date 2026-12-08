@@ -214,7 +214,7 @@ export function registerBillingTools(
     {
       title: "Make a card the default",
       description:
-        "Make an active card the default: manual payments, invoice autopay and auto-recharge try it first. Returns your cards. Errors: NO_ACTIVE_CUSTOMER; IMPERSONATION_READ_ONLY (403); INVALID_ID (400); NOT_FOUND (404); CARD_NOT_USABLE; PAYMENTS_UNAVAILABLE (503); INTERNAL_ERROR (500).",
+        "Make an active card the default: manual payments, invoice autopay and auto-recharge try it first. Returns your cards. More than 50 cards are cut to 50 here; bill_list_payment_methods pages them. Errors: NO_ACTIVE_CUSTOMER; IMPERSONATION_READ_ONLY (403); INVALID_ID (400); NOT_FOUND (404); CARD_NOT_USABLE; PAYMENTS_UNAVAILABLE (503); INTERNAL_ERROR (500).",
       inputSchema: { id: cardId },
       annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
     },
@@ -229,7 +229,7 @@ export function registerBillingTools(
     {
       title: "Remove a saved card",
       description:
-        "Remove a saved card; it is never charged again. Removing the default card while another active card exists needs new_default, the card to make default instead. Removing your last card turns invoice autopay off. Returns your remaining cards. Errors: NO_ACTIVE_CUSTOMER; IMPERSONATION_READ_ONLY (403); INVALID_ID, INVALID_PARAM (400); NOT_FOUND (404); NEW_DEFAULT_REQUIRED; CARD_NOT_USABLE; PAYMENTS_UNAVAILABLE (503); INTERNAL_ERROR (500).",
+        "Remove a saved card; it is never charged again. Removing the default card while another active card exists needs new_default, the card to make default instead. Removing your last card turns invoice autopay off. Returns your remaining cards. More than 50 cards are cut to 50 here; bill_list_payment_methods pages them. Errors: NO_ACTIVE_CUSTOMER; IMPERSONATION_READ_ONLY (403); INVALID_ID, INVALID_PARAM (400); NOT_FOUND (404); NEW_DEFAULT_REQUIRED; CARD_NOT_USABLE; PAYMENTS_UNAVAILABLE (503); INTERNAL_ERROR (500).",
       inputSchema: {
         id: cardId,
         new_default: z

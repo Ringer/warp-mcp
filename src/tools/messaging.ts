@@ -414,12 +414,15 @@ export function registerMessagingTools(
     {
       title: "Stop sharing a brand",
       description:
-        "End your account's shared access to a brand another account holds. Every campaign under it that you share is unlinked first, which takes your numbers off those campaigns. data: left, removed (numbers taken off), failed (numbers that could not come off, each with reason and message), message, truncated. When left is false you still share the brand: try again. A failed number has already stopped sending unless its reason is write_error (message then says how many may still send). Errors: NO_ACTIVE_CUSTOMER (400); NOT_FOUND (404); CLAIM_PRIMARY_CANNOT_UNLINK (409, your account holds the brand or a campaign under it; use msg_delete_brand); CONFLICT (409); TNIQ_ERROR (502); INTERNAL_ERROR (500).",
+        "End your account's shared access to a brand another account holds. Every campaign under it that you share is unlinked first, which takes your numbers off those campaigns. data: left, removed (numbers taken off), failed (numbers that could not come off, each with reason and message), message, truncated. When left is false you still share the brand: try again. A failed number has already stopped sending unless its reason is write_error (message then says how many may still send). Every result is shown, never cut at 50; a summary block after the JSON lists the counts and every failed number by reason. Errors: NO_ACTIVE_CUSTOMER (400); NOT_FOUND (404); CLAIM_PRIMARY_CANNOT_UNLINK (409, your account holds the brand or a campaign under it; use msg_delete_brand); CONFLICT (409); TNIQ_ERROR (502); INTERNAL_ERROR (500).",
       inputSchema: { id: brandId },
       annotations: DESTRUCTIVE_ANNOTATIONS,
     },
     async ({ id }) =>
-      formatResponse(await client.post(`/v1/messaging/brands/${id}/unlink`))
+      formatOutcomeList(
+        await client.post(`/v1/messaging/brands/${id}/unlink`),
+        "unlink"
+      )
   );
 
   // ---------------------------------------------------------------------
@@ -635,13 +638,14 @@ export function registerMessagingTools(
     {
       title: "Stop sharing a campaign",
       description:
-        "End your account's shared access to a campaign another account holds. Your numbers on it come off first. data: left, removed (numbers taken off), failed (numbers that could not come off, each with reason and message), message, truncated. When left is false you still share the campaign: try again. A failed number has already stopped sending unless its reason is write_error (message then says how many may still send). Errors: NO_ACTIVE_CUSTOMER (400); NOT_FOUND (404); CLAIM_PRIMARY_CANNOT_UNLINK (409, your account holds the campaign); CONFLICT (409); TNIQ_ERROR (502); INTERNAL_ERROR (500).",
+        "End your account's shared access to a campaign another account holds. Your numbers on it come off first. data: left, removed (numbers taken off), failed (numbers that could not come off, each with reason and message), message, truncated. When left is false you still share the campaign: try again. A failed number has already stopped sending unless its reason is write_error (message then says how many may still send). Every result is shown, never cut at 50; a summary block after the JSON lists the counts and every failed number by reason. Errors: NO_ACTIVE_CUSTOMER (400); NOT_FOUND (404); CLAIM_PRIMARY_CANNOT_UNLINK (409, your account holds the campaign); CONFLICT (409); TNIQ_ERROR (502); INTERNAL_ERROR (500).",
       inputSchema: { id: campaignId },
       annotations: DESTRUCTIVE_ANNOTATIONS,
     },
     async ({ id }) =>
-      formatResponse(
-        await client.post(`/v1/messaging/campaigns/${id}/unlink`)
+      formatOutcomeList(
+        await client.post(`/v1/messaging/campaigns/${id}/unlink`),
+        "unlink"
       )
   );
 

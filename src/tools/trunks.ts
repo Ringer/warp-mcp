@@ -386,14 +386,16 @@ export function registerTrunkTools(
     {
       title: "List a credential's active calls",
       description:
-        "List active SIP dialogs for a credential's AOR. Note: the dialog-tracking store is not yet live, so this currently returns an empty array. Use trunk_list_credentials first to find the credential id. Errors: INVALID_ID, NO_ACTIVE_CUSTOMER, TRUNK_UNOWNED, NOT_FOUND, INTERNAL_ERROR.",
-      inputSchema: { trunk_id: trunkId, cred_id: credId },
+        "List active SIP dialogs for a credential's AOR. Note: the dialog-tracking store is not yet live, so this currently returns an empty array. Use trunk_list_credentials first to find the credential id. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: INVALID_ID, NO_ACTIVE_CUSTOMER, TRUNK_UNOWNED, NOT_FOUND, INTERNAL_ERROR.",
+      inputSchema: { ...localPagingShape, trunk_id: trunkId, cred_id: credId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ trunk_id, cred_id }) =>
+    async ({ trunk_id, cred_id, page, per_page }) =>
       formatResponse(
-        await client.get(
-          `/v1/trunks/${trunk_id}/credentials/${cred_id}/calls`
+        pageList(
+          await client.get(`/v1/trunks/${trunk_id}/credentials/${cred_id}/calls`),
+          page,
+          per_page
         )
       )
   );
