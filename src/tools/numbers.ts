@@ -288,7 +288,7 @@ export function registerNumberTools(
           )
           .optional()
           .describe(
-            "Routes single numbers to a different trunk than default_trunk_id. Each key is a number exactly as written in tns; each value is the UUID of one of your own trunks. A trunk that is not yours fails only that number with per-number error trunk_unowned, and that number is not bought. Ignored when routing_type is forward or reject"
+            "Routes single numbers to a different trunk than default_trunk_id. Each key is a number exactly as written in tns; each value is the UUID of one of your own trunks. A value that is not a UUID fails the whole request with 400 INVALID_REQUEST; a trunk that is not yours fails only that number with per-number error trunk_unowned, and that number is not bought. Its trunks are not used when routing_type is forward or reject (a value that is not a UUID is still refused)"
           ),
         tn_metadata: z
           .record(
@@ -451,7 +451,7 @@ export function registerNumberTools(
           .string()
           .optional()
           .describe(
-            "A SIP URI every call to this number is sent to, used exactly as written as the request URI: the dialed number is not added to it and the trunk's inbound number format does not apply. Used when voice_routing_type is trunk or unset, where it takes precedence over the trunk's endpoints and registered devices (they are not tried); with routing unset it delivers calls on its own. Not used for forward or reject. Not checked when saved: a value that is not a SIP URI fails every call to the number with 503. Omitted leaves it unchanged; an empty string (or only spaces) clears it, after which the trunk's endpoints or registered devices receive the calls. Example: sip:+13035550100@pbx.example.com:5060"
+            "A SIP URI every call to this number is sent to, used exactly as written as the request URI: the dialed number is not added to it and the trunk's inbound number format does not apply. Used when voice_routing_type is trunk or unset, where it takes precedence over the trunk's endpoints and registered devices (they are not tried); with routing unset it delivers calls on its own. Not used for forward or reject. Not checked when saved: a value that cannot be read as a SIP URI fails every call to the number (503 when it has no scheme). Omitted leaves it unchanged; an empty string (or only spaces) clears it, after which the trunk's endpoints or registered devices receive the calls; a number with no trunk then has no delivery and calls are refused. Example: sip:+13035550100@pbx.example.com:5060"
           ),
         e911_enabled: z
           .boolean()
