@@ -206,7 +206,7 @@ export function registerNumberTools(
     {
       title: "Order (assign) a number",
       description:
-        "Procure a telephone number from upstream inventory and assign it to your account. THIS COSTS MONEY — ordering a number incurs purchase and recurring charges, so confirm the TN with the user first. Every call sends an Idempotency-Key (a UUID) that identifies this purchase: pass idempotency_key to choose it, otherwise the tool generates one and returns it in the result. To retry the SAME order (after an interrupted request, a timeout, IDEMPOTENCY_IN_PROGRESS or a 500), call again with that same idempotency_key: a number already bought under that key is returned without being bought again. A call with a different key, or none, is a new order. Find candidates with num_search; after ordering, configure it with num_update_voice / num_update_sms. For up to 200 numbers at once use num_bulk_order. Errors: TN_ALREADY_OWNED (409: the number is already on your account, bought under another request; nothing was bought again), TN_ALREADY_ASSIGNED (409: the number is held elsewhere, not on your account), TN_UNAVAILABLE, PROVIDER_UPSTREAM_ERROR, IDEMPOTENCY_IN_PROGRESS (409: the same Idempotency-Key is still running; retry shortly with the same key), INTERNAL_ERROR (500: the number was not assigned, or was bought but could not be confirmed on the account and may still be held upstream; a resend with the same Idempotency-Key is safe and never buys it twice; you are only billed for numbers on your account).",
+        "Buy one telephone number from upstream inventory and assign it to your account. THIS COSTS MONEY — purchase and recurring charges, so confirm the TN with the user first. TNIQ numbers only: a num_search candidate whose provider is INTELIQUENT must be bought with num_bulk_order (provider_by_tn). Every call sends an Idempotency-Key (see idempotency_key) and the result returns it. If the outcome is unknown (timeout, interrupted request, IDEMPOTENCY_IN_PROGRESS, 500), retry with the same tn, arguments and key: the number is never bought twice. Errors: TN_ALREADY_OWNED (409: already on your account; not bought again), TN_ALREADY_ASSIGNED (409: held elsewhere, not on your account), TN_UNAVAILABLE, PROVIDER_UPSTREAM_ERROR, IDEMPOTENCY_IN_PROGRESS (409: the same key is still running), INTERNAL_ERROR (500: not assigned, or bought but not confirmed on your account; a same-key resend is safe; you are only billed for numbers on your account). Then configure it with num_update_voice.",
       inputSchema: {
         tn,
         idempotency_key: z
@@ -214,7 +214,7 @@ export function registerNumberTools(
           .refine(isValidUuid, "Must be a UUID")
           .optional()
           .describe(
-            "UUID sent as the Idempotency-Key header; it identifies this purchase. Omit on a first attempt (one is generated and returned in the result); to retry the same order, pass the key the earlier attempt returned so the number is never bought twice"
+            "UUID sent as the Idempotency-Key header; it identifies this purchase. Omit on a first attempt: one is generated and returned in the result. To retry an order whose outcome is unknown, pass the key the earlier attempt returned, with the same tn and arguments; a same-key retry never buys the number twice, and a different key is a new order"
           ),
         friendly_name: z
           .string()
@@ -239,7 +239,7 @@ export function registerNumberTools(
       );
       result.content.push({
         type: "text",
-        text: `Idempotency-Key for this order: ${key}. To retry this same order (after a timeout, an interrupted request, IDEMPOTENCY_IN_PROGRESS or a 500 INTERNAL_ERROR), call num_order again with idempotency_key "${key}": a number already bought under this key is returned without being bought again. A different key is a new order.`,
+        text: `Idempotency-Key for this order: ${key}. If this order's outcome is unknown (a timeout, an interrupted request, IDEMPOTENCY_IN_PROGRESS or a 500), call num_order again with the same tn and arguments and idempotency_key "${key}": if the number was bought under this key you get that number's record, and it is never bought twice. A different key is a new order.`,
       });
       return result;
     }
@@ -250,13 +250,13 @@ export function registerNumberTools(
     {
       title: "Bulk order (assign) numbers",
       description:
-        "Procure and assign up to 200 telephone numbers in one idempotent batch. THIS COSTS MONEY — each number incurs purchase and recurring charges, so confirm the list with the user first. Requires a UUID idempotency key (sent as the Idempotency-Key header and reused as procurement_request_id). After an interrupted request (a dropped connection or a gateway timeout), resend the same body with the same key: numbers already bought under that key are reported ok without being bought again. A different key is a new batch. Per-TN failures do not abort the batch — always read each result's status and error. Per-number error values: already_owned (already on your account, bought under another request; not bought again), already_reserved (held elsewhere, not on your account), unconfirmed (bought, but WARP could not confirm it on your account; it was kept, not given back, so check your numbers with num_list before ordering it again), mirror_write_failed (bought but could not be recorded, and was given back), not_returned (bought, could not be recorded, and giving it back failed too: it is not on your account but may still be held for you upstream; support reconciles it, and you are only billed for numbers on your account). Provider sourcing (TNIQ vs Inteliquent) follows how each number was found in num_search (pass it in provider_by_tn); a mixed list is fine. Optional extras (cnam_enabled, cnam_display_name, campaign_id) apply per successfully assigned TN, best-effort: outcomes land in each result's extras map (keys cnam_dip / cnam_listing / campaign) and never fail the batch. Optional batch voice routing: routing_type trunk | forward | reject. Find candidates with num_search; for a single number use num_order; to route many held numbers to a trunk use num_bulk_route. Errors: INVALID_REQUEST, MISSING_IDEMPOTENCY_KEY, INVALID_IDEMPOTENCY_KEY, TRUNK_UNOWNED (whole-request 403 on default_trunk_id), TRUNK_CLASS_MISMATCH (whole-request 409: a number would be routed to a trunk whose number classes exclude it; nothing is procured), IDEMPOTENCY_IN_PROGRESS (409: the same Idempotency-Key is still running; retry shortly with the same key and the finished result replays).",
+        "Buy and assign up to 200 telephone numbers in one idempotent batch. THIS COSTS MONEY — each number incurs purchase and recurring charges, so confirm the list with the user first. After an interrupted request, resend the same body with the same idempotency_key: numbers already bought under it are reported ok, not bought again. Per-TN failures do not abort the batch; read each result's status and error. Per-number errors include already_owned (on your account; not bought again), already_reserved (held elsewhere), unconfirmed (bought, not confirmed on your account, kept: check num_list before ordering it again), mirror_write_failed (bought, not recorded, given back), not_returned (bought, not recorded, giving it back failed: not on your account, may still be held upstream; support reconciles it). Whole-request errors: INVALID_REQUEST, MISSING_IDEMPOTENCY_KEY, INVALID_IDEMPOTENCY_KEY, TRUNK_UNOWNED (403), TRUNK_CLASS_MISMATCH (409; nothing bought), IDEMPOTENCY_IN_PROGRESS (409).",
       inputSchema: {
         idempotency_key: z
           .string()
           .refine(isValidUuid, "Must be a UUID")
           .describe(
-            "UUID idempotency key for the batch (sent as the Idempotency-Key header and reused as procurement_request_id; resend the same body with the same key to retry the batch safely)"
+            "UUID idempotency key for the batch (sent as the Idempotency-Key header and reused as procurement_request_id). To retry after an interrupted request, resend the same body with the same key"
           ),
         tns: z
           .array(
@@ -264,10 +264,14 @@ export function registerNumberTools(
               .string()
               .describe("Telephone number, 10 digits (or 11 with leading 1)")
           )
+          .min(1)
           .max(200)
-          .describe("Telephone numbers to procure and assign (max 200)"),
+          .describe(
+            "Telephone numbers to procure and assign (1 to 200). The keys of per_tn_overrides, tn_metadata and provider_by_tn must be written exactly as here"
+          ),
         default_trunk_id: z
           .string()
+          .refine(isValidUuid, "Must be a trunk-group UUID")
           .optional()
           .describe(
             "Trunk-group UUID to route all assigned numbers to (whole-request 403 TRUNK_UNOWNED if not yours)"
@@ -279,7 +283,7 @@ export function registerNumberTools(
           )
           .optional()
           .describe(
-            "Map of TN -> trunk-group UUID, routing that TN to this trunk instead of default_trunk_id (a trunk that is not yours fails that TN with trunk_unowned). Keys are the same TN strings as in tns"
+            "Routes single numbers to a different trunk than default_trunk_id. Each key is a number exactly as written in tns; each value is the UUID of one of your own trunks. A trunk that is not yours fails only that number with per-number error trunk_unowned, and that number is not bought. Ignored when routing_type is forward or reject"
           ),
         tn_metadata: z
           .record(
@@ -291,13 +295,13 @@ export function registerNumberTools(
           )
           .optional()
           .describe(
-            "Map of TN -> that number's optional { locality, state } metadata (e.g. from num_search results)"
+            "Map of TN -> that number's optional { locality, state } metadata (e.g. from num_search results). Each key is a number exactly as written in tns"
           ),
         provider_by_tn: z
           .record(z.string(), z.enum(["TNIQ", "INTELIQUENT"]))
           .optional()
           .describe(
-            'Map of TN -> the DID provider that should fulfill it ("TNIQ" | "INTELIQUENT"); missing entries default to TNIQ. Copy each number\'s provider from its num_search result: a wrong provider does not have that TN in its inventory, so that TN fails rather than being bought elsewhere'
+            'Map of TN -> the DID provider that should fulfill it ("TNIQ" | "INTELIQUENT"); copy each number\'s provider from its num_search result. Each key must be a number exactly as written in tns: a missing entry, or a key written differently, defaults to TNIQ. A wrong provider does not have that TN in its inventory, so that number fails rather than being bought elsewhere'
           ),
         note: z
           .string()
@@ -311,16 +315,17 @@ export function registerNumberTools(
           ),
         cnam_display_name: z
           .string()
+          .min(1)
           .max(15)
           .optional()
           .describe(
-            "One outbound CNAM listing name (≤15 chars A–Z, 0–9, spaces; DIDs only) set on every TN in the batch. Best-effort, queued as a number operation: outcome in extras.cnam_listing, progress via the returned cnam_listing_operation_id"
+            "One outbound CNAM listing name (1–15 chars A–Z, 0–9, spaces; DIDs only) set on every TN in the batch. Best-effort, queued as a number operation: outcome in extras.cnam_listing, progress via the returned cnam_listing_operation_id"
           ),
         campaign_id: z
           .string()
           .optional()
           .describe(
-            "10DLC messaging campaign to attach all assigned TNs to; each number is pending until carrier setup is confirmed, usually minutes. Best-effort: outcome in extras.campaign, never fails the batch"
+            "10DLC messaging campaign to attach all assigned TNs to (on a same-key resend it is applied again to numbers already bought); each number is pending until carrier setup is confirmed, usually minutes. Best-effort: outcome in extras.campaign, never fails the batch"
           ),
         routing_type: z
           .enum(["trunk", "forward", "reject"])
@@ -332,13 +337,13 @@ export function registerNumberTools(
           .string()
           .optional()
           .describe(
-            "Forward destination for routing_type forward: +1XXXXXXXXXX or a sip: URI"
+            'The destination for routing_type forward, where it is required, and is ignored otherwise. After surrounding whitespace is trimmed it must be at most 255 characters and be either 7 to 15 digits with an optional leading "+" (for example +13035550100; the country code is not checked) or "sip:" followed by at least one non-space character (for example sip:frontdesk@pbx.example.com). Anything else fails the whole request with 400 INVALID_REQUEST before any number is bought'
           ),
         forward_preserve_ani: z
           .boolean()
           .optional()
           .describe(
-            "For routing_type forward: keep the original caller's number on the forwarded call (WARP defaults to true)"
+            "For routing_type forward: keeps the original caller's number on the forwarded call (true) or presents your number that was called instead (false). Defaults to true when omitted. Ignored otherwise"
           ),
       },
       annotations: WRITE_ANNOTATIONS,
@@ -383,7 +388,7 @@ export function registerNumberTools(
     {
       title: "Release a number",
       description:
-        "Release a telephone number you own back to inventory. IRREVERSIBLE from your account's perspective — the number leaves your inventory and may be picked up by others, so confirm with the user first. Errors: TN_NOT_OWNED, POI_LOCKED (number is a POI fallback ANI), TNIQ_UPSTREAM_ERROR.",
+        "Release a telephone number you own back to inventory. IRREVERSIBLE from your account's perspective — the number leaves your inventory and may be picked up by others, so confirm with the user first. Errors: TN_NOT_OWNED, POI_LOCKED (number is a POI fallback ANI), PROVIDER_UPSTREAM_ERROR, ASSIGNMENT_BUSY (503 with Retry-After), PUBLICATION_UNRESOLVED (nonretryable 409).",
       inputSchema: {
         tn,
         reason: z

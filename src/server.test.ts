@@ -3,6 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "./server.js";
 import { WarpClient } from "./client.js";
+import { WARP_KNOWLEDGE } from "./knowledge.js";
 import type { Config } from "./config.js";
 
 const TEST_CONFIG: Config = {
@@ -63,6 +64,19 @@ describe("warp-mcp server", () => {
         typeof tool.annotations?.readOnlyHint,
         `${tool.name} missing readOnlyHint`
       ).toBe("boolean");
+    }
+  });
+
+  it("keeps every tool description within 1,024 characters", async () => {
+    // OpenAI Chat Completions rejects a whole request when any function
+    // description exceeds 1,024 characters, so one long tool breaks them all.
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+    const { tools } = await client.listTools();
+    for (const tool of tools) {
+      expect(
+        tool.description?.length ?? 0,
+        `${tool.name} description is too long`
+      ).toBeLessThanOrEqual(1024);
     }
   });
 
@@ -294,10 +308,13 @@ describe("warp-mcp server", () => {
 
     const result = await client.callTool({
       name: "num_order",
-      arguments: { tn: "3035551234" },
+      arguments: { tn: "3035551234", friendly_name: "Support line" },
     });
 
     expect(result.isError).toBeFalsy();
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      friendly_name: "Support line",
+    });
     expect(fetchMock).toHaveBeenCalledOnce();
     const [url, init] = fetchMock.mock.calls[0];
     expect(new URL(String(url)).pathname).toBe("/v1/numbers/3035551234/assign");
@@ -347,6 +364,29 @@ describe("warp-mcp server", () => {
     const text = content.map((c) => c.text).join("\n");
     expect(text).toContain("INTERNAL_ERROR");
     expect(text).toContain(key);
+  });
+
+  it("num_order returns its key when the request times out or the network fails", async () => {
+    fetchMock
+      .mockRejectedValueOnce(new DOMException("aborted", "AbortError"))
+      .mockRejectedValueOnce(new TypeError("fetch failed"));
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    for (const expected of ["timed out", "Network error"]) {
+      const call = fetchMock.mock.calls.length;
+      const result = await client.callTool({
+        name: "num_order",
+        arguments: { tn: "3035551234" },
+      });
+      const key = fetchMock.mock.calls[call][1].headers["Idempotency-Key"];
+      expect(key).toMatch(UUID_RE);
+      expect(result.isError).toBe(true);
+      const text = (result.content as Array<{ text: string }>)
+        .map((c) => c.text)
+        .join("\n");
+      expect(text).toContain(expected);
+      expect(text).toContain(key);
+    }
   });
 
   it("num_order rejects a non-UUID idempotency_key without calling the API", async () => {
@@ -450,6 +490,9 @@ describe("warp-mcp server", () => {
       { routing_type: "voicemail" },
       { provider_by_tn: { "3035551234": "OTHER" } },
       { cnam_display_name: "THIS NAME IS TOO LONG" },
+      { cnam_display_name: "" },
+      { default_trunk_id: "trunk-1" },
+      { tns: [] },
     ]) {
       const result = await client.callTool({
         name: "num_bulk_order",
@@ -487,6 +530,28 @@ describe("warp-mcp server", () => {
       "THIS COSTS MONEY",
     ]) {
       expect(bulk).toContain(code);
+    }
+  });
+
+  it("never glosses unconfirmed or not_returned as not bought or returned", async () => {
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+    const { tools } = await client.listTools();
+    const bulk =
+      tools.find((t) => t.name === "num_bulk_order")?.description ?? "";
+
+    // The parenthetical gloss that follows a code, e.g. "unconfirmed (bought, ...)".
+    const gloss = (text: string, code: string): string => {
+      const m = new RegExp(`${code}\`? \\(([^)]*)\\)`).exec(text);
+      expect(m, `${code} has no gloss`).not.toBeNull();
+      return m![1];
+    };
+
+    for (const text of [bulk, WARP_KNOWLEDGE]) {
+      for (const code of ["unconfirmed", "not_returned"]) {
+        const g = gloss(text, code);
+        expect(g).toMatch(/^bought\b/);
+        expect(g).not.toMatch(/not bought|was returned|(?<!not )given back/);
+      }
     }
   });
 
