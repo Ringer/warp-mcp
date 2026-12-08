@@ -1109,15 +1109,21 @@ describe("tools match the customer spec", () => {
     return out;
   }
 
-  const portCases: Array<[string, number[]]> = [
-    ["2 groups of 30", [30, 30]],
-    ["1 group of 120", [120]],
-    ["7 groups of 49", Array(7).fill(49)],
-    ["7 groups of 60", Array(7).fill(60)],
-    ["12 groups of 170", Array(12).fill(170)],
-    ["51 groups, one of 60", [...Array(25).fill(1), 60, ...Array(25).fill(1)]],
+  // "whole": one list_per_page for the whole port shows every number in the
+  // fewest calls, fewer than one call per group. "groups": no single
+  // list_per_page fits, so the note names values per carrier group.
+  const portCases: Array<[string, number[], "whole" | "groups"]> = [
+    ["2 groups of 30", [30, 30], "whole"],
+    ["1 group of 120", [120], "whole"],
+    ["120 groups of 3", Array(120).fill(3), "whole"],
+    ["12 groups of 5", Array(12).fill(5), "whole"],
+    ["8 groups of 10", Array(8).fill(10), "whole"],
+    ["7 groups of 49", Array(7).fill(49), "groups"],
+    ["7 groups of 60", Array(7).fill(60), "groups"],
+    ["12 groups of 170", Array(12).fill(170), "groups"],
+    ["51 groups, one of 60", [...Array(25).fill(1), 60, ...Array(25).fill(1)], "groups"],
   ];
-  for (const [label, sizes] of portCases) {
+  for (const [label, sizes, form] of portCases) {
     it(`port_get_request: following the cut note shows every number and the customer actions (${label})`, async () => {
       const answer = portAnswer(sizes);
       const { blocks: first } = await portBlocks({}, answer);
@@ -1126,23 +1132,41 @@ describe("tools match the customer spec", () => {
       expect(first[0]).toContain("[truncated");
       expect(first[0]).toMatch(/The cut falls in data\.groups(\[\d+\]\.tns)? at item \d+ of \d+\./);
       expect(first[0]).not.toContain("does not fit");
-      const advice = groupAdvice(first[0]);
-      expect([...advice.keys()].sort((a, b) => a - b)).toEqual(sizes.map((_, g) => g + 1));
       const seen = new Set<string>();
-      for (const [g, { k, n }] of advice) {
+      const page = async (args: Record<string, unknown>) => {
+        const { blocks } = await portBlocks(args, answer);
+        expect(blocks[0], JSON.stringify(args)).not.toContain("[truncated");
+        expect(blocks[1]).toMatch(/^customer_actions \(all 1, never cut\):/);
+        const data = JSON.parse(blocks[0]).data;
+        expect(data.request.id).toBe(UUID);
+        expect(data.resume.step).toBe("submit");
+        return data;
+      };
+      const items = (v: { items?: unknown[] } | unknown[]) => (Array.isArray(v) ? v : v.items ?? []);
+      if (form === "whole") {
+        expect(first[0]).not.toContain("carrier_group");
+        const m = first[0].match(/with list_per_page (\d+) and list_page 1 to (\d+)\./);
+        expect(m).not.toBeNull();
+        const [k, n] = [Number(m![1]), Number(m![2])];
+        if (sizes.length > 2) expect(n).toBeLessThan(sizes.length);
         for (let p = 1; p <= n; p++) {
-          const { blocks } = await portBlocks({ carrier_group: g, list_page: p, list_per_page: k }, answer);
-          expect(blocks[0], `group ${g} page ${p}`).not.toContain("[truncated");
-          expect(blocks[1]).toMatch(/^customer_actions \(all 1, never cut\):/);
-          const data = JSON.parse(blocks[0]).data;
-          expect(data.request.id).toBe(UUID);
-          expect(data.resume.step).toBe("submit");
-          expect(data.carrier_group).toMatchObject({ position: g, of: sizes.length, spid: spidOf(g - 1) });
-          expect(data.groups).toHaveLength(1);
-          expect(data.groups[0].spid).toBe(spidOf(g - 1));
-          expect(data.group_state).toEqual([{ losing_spid: spidOf(g - 1), tn_count: sizes[g - 1] }]);
-          const tns = Array.isArray(data.groups[0].tns) ? data.groups[0].tns : data.groups[0].tns.items;
-          for (const t of tns) seen.add(t.tn);
+          const data = await page({ list_page: p, list_per_page: k });
+          for (const g of items(data.groups) as Array<{ tns: unknown[] }>) {
+            for (const t of items(g.tns) as Array<{ tn: string }>) seen.add(t.tn);
+          }
+        }
+      } else {
+        const advice = groupAdvice(first[0]);
+        expect([...advice.keys()].sort((a, b) => a - b)).toEqual(sizes.map((_, g) => g + 1));
+        for (const [g, { k, n }] of advice) {
+          for (let p = 1; p <= n; p++) {
+            const data = await page({ carrier_group: g, list_page: p, list_per_page: k });
+            expect(data.carrier_group).toMatchObject({ position: g, of: sizes.length, spid: spidOf(g - 1) });
+            expect(data.groups).toHaveLength(1);
+            expect(data.groups[0].spid).toBe(spidOf(g - 1));
+            expect(data.group_state).toEqual([{ losing_spid: spidOf(g - 1), tn_count: sizes[g - 1] }]);
+            for (const t of items(data.groups[0].tns) as Array<{ tn: string }>) seen.add(t.tn);
+          }
         }
       }
       const all = sizes.flatMap((n, g) => Array.from({ length: n }, (_, i) => portTn(g, i).tn));
@@ -1150,6 +1174,21 @@ describe("tools match the customer spec", () => {
       for (const tn of all) expect(seen.has(tn)).toBe(true);
     });
   }
+
+  it("port_get_request: an all-digit SPID sent as a number past the last group is pointed to the string form", async () => {
+    const answer = portAnswer([3, 4, 5]);
+    answer.data.groups[1].spid = "6006";
+    answer.data.group_state[1].losing_spid = "6006";
+    const past = await portBlocks({ carrier_group: 6006 }, answer);
+    expect(past.isError).toBe(true);
+    expect(past.blocks[0]).toContain("carrier_group 6006 is past the last carrier group (3).");
+    expect(past.blocks[0]).toContain('send carrier_group as the string "6006"');
+    expect(past.blocks[0]).toContain("Carrier groups by position: 1 (S000), 2 (6006), 3 (S002).");
+    const bySpid = await portBlocks({ carrier_group: "6006" }, answer);
+    expect(JSON.parse(bySpid.blocks[0]).data.carrier_group).toMatchObject({ position: 2, spid: "6006" });
+    const plain = await portBlocks({ carrier_group: 9 }, answer);
+    expect(plain.blocks[0]).toBe("Error: carrier_group 9 is past the last carrier group (3).");
+  });
 
   it("port_get_request carrier_group picks a group by position or losing SPID and is never sent", async () => {
     const answer = portAnswer([3, 4, 5]);

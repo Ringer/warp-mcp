@@ -166,20 +166,16 @@ function listPageCount(data: unknown, perPage: number): number {
   return 1;
 }
 
-// The largest page size from 1 to 50 at which every list_page fits the text
-// cap, or null when not even one item per list fits.
+// The largest page size at which every list_page fits the text cap, trying
+// every list_per_page from 50 down to 1, or null when none fits.
 export function fittingPerPage(data: unknown): { perPage: number; pages: number } | null {
-  for (let k = MAX_ITEMS; k >= 1; ) {
+  for (let k = MAX_ITEMS; k >= 1; k--) {
     const pages = listPageCount(data, k);
-    let longest = 0;
-    for (let p = 1; p <= pages; p++) {
-      longest = Math.max(longest, JSON.stringify(pageLists(data, p, k), null, 2).length);
-      if (longest > MAX_TEXT_CHARS) break;
+    let fits = true;
+    for (let p = 1; p <= pages && fits; p++) {
+      fits = JSON.stringify(pageLists(data, p, k), null, 2).length <= MAX_TEXT_CHARS;
     }
-    if (longest <= MAX_TEXT_CHARS) return { perPage: k, pages };
-    // Jump by the size ratio, but always try list_per_page 1 before giving up.
-    const next = Math.min(k - 1, Math.floor((k * MAX_TEXT_CHARS) / longest));
-    k = k > 1 ? Math.max(next, 1) : 0;
+    if (fits) return { perPage: k, pages };
   }
   return null;
 }

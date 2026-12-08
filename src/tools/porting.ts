@@ -86,15 +86,18 @@ const groupSpid = (g: unknown): string | undefined => {
 
 // The 0-based index of the chosen group, or an error message.
 function pickGroup(groups: unknown[], choice: number | string): number | string {
+  const listed = groups.map((g, i) => `${i + 1} (${groupSpid(g) ?? "no SPID"})`).join(", ");
   if (typeof choice === "number") {
-    if (choice > groups.length) {
-      return `carrier_group ${choice} is past the last carrier group (${groups.length}).`;
+    if (choice <= groups.length) return choice - 1;
+    const past = `carrier_group ${choice} is past the last carrier group (${groups.length}).`;
+    // An all-digit SPID sent as a number is read as a position.
+    if (groups.some((g) => groupSpid(g) === String(choice))) {
+      return `${past} A carrier group has losing SPID ${choice}: to choose it by SPID, send carrier_group as the string "${choice}". Carrier groups by position: ${listed}.`;
     }
-    return choice - 1;
+    return past;
   }
   const matches = groups.flatMap((g, i) => (groupSpid(g) === choice ? [i] : []));
   if (matches.length === 1) return matches[0];
-  const listed = groups.map((g, i) => `${i + 1} (${groupSpid(g) ?? "no SPID"})`).join(", ");
   if (matches.length === 0) {
     return `No carrier group has losing SPID "${choice}". Carrier groups by position: ${listed}.`;
   }
@@ -129,10 +132,12 @@ function groupView(res: unknown, index: number): unknown {
 
 const listPageRange = (pages: number) => (pages === 1 ? "list_page 1" : `list_page 1 to ${pages}`);
 
-// The cut note's advice without carrier_group: per run of groups that page
-// alike, the carrier_group, list_per_page and list_page values that show
-// every number.
+// The cut note's advice without carrier_group: the way to show every number
+// in the fewest calls. One list_per_page for the whole port when that is
+// fewest; otherwise, per run of groups that page alike, the carrier_group,
+// list_per_page and list_page values.
 function groupsAdvice(res: unknown, count: number): string {
+  const whole = fittingPerPage(res);
   const runs: Array<{ from: number; to: number; fit: ReturnType<typeof fittingPerPage> }> = [];
   for (let i = 0; i < count; i++) {
     const fit = fittingPerPage(groupView(res, i));
@@ -149,6 +154,10 @@ function groupsAdvice(res: unknown, count: number): string {
       ? `${which} with list_per_page ${fit.perPage} and ${listPageRange(fit.pages)}`
       : `${which}: even list_per_page 1 does not fit 40,000 characters`;
   });
+  const perGroupCalls = runs.every((r) => r.fit)
+    ? runs.reduce((sum, r) => sum + (r.to - r.from + 1) * (r.fit?.pages ?? 0), 0)
+    : Infinity;
+  if (whole && whole.pages <= perGroupCalls) return fitAdvice(whole);
   return runs.every((r) => r.fit)
     ? `Every number is shown, without a cut, one carrier group at a time: ${parts.join("; ")}.`
     : `One carrier group at a time: ${parts.join("; ")}. A group where even list_per_page 1 does not fit cannot be shown without a cut.`;
@@ -248,7 +257,7 @@ export function registerPortingTools(
     {
       title: "Get a port-in request",
       description:
-        "Get one port-in request: the WARP mirror row, the live TNIQ project, the off-net carrier groups with their state, customer_actions (things you must answer with port_respond_action, each with its allowed_response) and resume (the earliest incomplete step). Also reconciles any ACTIVATED TNs into inventory (idempotent). Use this as the primary status view for a port; for the lighter progress snapshot use port_get_progress. customer_actions are shown whole in their own block after the JSON, never cut. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. carrier_group shows one carrier group alone, its numbers paged by list_page and list_per_page. If the output is cut at 40,000 characters, the cut note names the carrier_group, list_per_page and list_page values that show every number, unless one number's record alone does not fit. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, CONFLICT.",
+        "Get one port-in request: the WARP mirror row, the live TNIQ project, the off-net carrier groups with their state, customer_actions (things you must answer with port_respond_action, each with its allowed_response) and resume (the earliest incomplete step). Also reconciles any ACTIVATED TNs into inventory (idempotent). Use this as the primary status view for a port; for the lighter progress snapshot use port_get_progress. customer_actions are shown whole in their own block after the JSON, never cut. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. carrier_group shows one carrier group alone, its numbers paged by list_page and list_per_page. If the output is cut at 40,000 characters, the cut note names the list_per_page and list_page values (per carrier_group when no single list_per_page fits, or when that takes fewer calls) that show every number, unless one number's record alone does not fit. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, CONFLICT.",
       inputSchema: {
         ...listPageShape,
         id: portRequestId,
