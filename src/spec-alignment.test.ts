@@ -571,4 +571,97 @@ describe("tools match the customer spec", () => {
     }
     expect(fetchMock).not.toHaveBeenCalled();
   });
+  // -------------------------------------------------------------------
+  // Campaign numbers (readiness items)
+  // -------------------------------------------------------------------
+
+  it("msg_list_campaign_numbers describes the item fields and caps per_page at 50", async () => {
+    const d = await description("msg_list_campaign_numbers");
+    for (const field of ["phone_number", "assigned_at", "messaging_status", "failure_reason", "retryable", "ready_at", "unknown"]) {
+      expect(d, field).toContain(field);
+    }
+    const sent = await call("msg_list_campaign_numbers", { id: "CABC123", page: 2, per_page: 50 });
+    expect(sent.method).toBe("GET");
+    expect(sent.path).toBe("/v1/messaging/campaigns/CABC123/numbers");
+    expect(sent.query).toEqual({ page: "2", per_page: "50" });
+    fetchMock.mockReset();
+    const r = await client.callTool({
+      name: "msg_list_campaign_numbers",
+      arguments: { id: "CABC123", per_page: 500 },
+    });
+    expect(r.isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // -------------------------------------------------------------------
+  // Numbers and number operations
+  // -------------------------------------------------------------------
+
+  it("num_list sends the sort parameters and num_get_pricing calls the pricing route", async () => {
+    const sent = await call("num_list", { sort_by: "acquired_at", sort_order: "desc", size: 50 });
+    expect(sent.path).toBe("/v1/numbers");
+    expect(sent.query).toEqual({ sort_by: "acquired_at", sort_order: "desc", size: "50" });
+    fetchMock.mockReset();
+    const pricing = await call("num_get_pricing", {});
+    expect(pricing.method).toBe("GET");
+    expect(pricing.path).toBe("/v1/numbers/pricing");
+  });
+
+  it("num_op_preview passes the spec's selection and action through unchanged", async () => {
+    const body = {
+      selection: { mode: "list", tns: ["+13035550100", "3035550101"] },
+      action: { kind: "release", reason: "customer request" },
+    };
+    const sent = await call("num_op_preview", body);
+    expect(sent.method).toBe("POST");
+    expect(sent.path).toBe("/v1/number-operations/previews");
+    expect(sent.body).toEqual(body);
+    fetchMock.mockReset();
+    const bad = await client.callTool({
+      name: "num_op_preview",
+      arguments: { selection: { mode: "list", tns: ["3035550100"] }, action: { kind: "set_friendly_name", name: "x" } },
+    });
+    expect(bad.isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("num_op_submit sends confirm_count and an Idempotency-Key, generated when omitted", async () => {
+    const sent = await call("num_op_submit", { operation_id: UUID, confirm_count: 3 });
+    expect(sent.path).toBe(`/v1/number-operations/${UUID}/submit`);
+    expect(sent.body).toEqual({ confirm_count: 3 });
+    expect(sent.headers["Idempotency-Key"]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(sent.text).toContain(sent.headers["Idempotency-Key"]);
+    fetchMock.mockReset();
+    const bare = await call("num_op_submit", { operation_id: UUID, idempotency_key: "k-1" });
+    expect(bare.body).toBeUndefined();
+    expect(bare.headers["Idempotency-Key"]).toBe("k-1");
+  });
+
+  it("num_op_edit and the read tools call their routes", async () => {
+    const token = "a".repeat(64);
+    const sent = await call("num_op_edit", {
+      assignment_id: UUID,
+      action: { kind: "set_trunk", trunk_id: UUID2 },
+      expected_token: token,
+    });
+    expect(sent.path).toBe("/v1/number-operations/inline");
+    expect(sent.body).toEqual({ assignment_id: UUID, action: { kind: "set_trunk", trunk_id: UUID2 }, expected_token: token });
+    expect(sent.headers["Idempotency-Key"]).toBeTruthy();
+    const cases: Array<[string, Record<string, unknown>, string, string, Record<string, string>]> = [
+      ["num_op_capabilities", {}, "GET", "/v1/number-operations/capabilities", {}],
+      ["num_op_list", { size: 20 }, "GET", "/v1/number-operations", { size: "20" }],
+      ["num_op_get", { operation_id: UUID }, "GET", `/v1/number-operations/${UUID}`, {}],
+      ["num_op_list_items", { operation_id: UUID, state: "failed" }, "GET", `/v1/number-operations/${UUID}/items`, { state: "failed" }],
+      ["num_op_get_results_csv", { operation_id: UUID }, "GET", `/v1/number-operations/${UUID}/results.csv`, {}],
+      ["num_op_retry_preview", { operation_id: UUID }, "POST", `/v1/number-operations/${UUID}/retry-preview`, {}],
+      ["num_op_get_edit_state", { assignment_id: UUID, field: "cnam" }, "GET", `/v1/number-operations/edit-state/${UUID}`, { field: "cnam" }],
+    ];
+    for (const [name, args, method, path, query] of cases) {
+      fetchMock.mockReset();
+      const r = await call(name, args);
+      expect(r.method, name).toBe(method);
+      expect(r.path, name).toBe(path);
+      expect(r.query, name).toEqual(query);
+    }
+  });
 });

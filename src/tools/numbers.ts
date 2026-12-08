@@ -27,6 +27,10 @@ const tn = z
 // URI is refused with 400 INVALID_REQUEST.
 const isForwardPhone = (v: string): boolean => /^\+?[0-9]{7,15}$/.test(v.trim());
 
+// formatResponse cuts any array over 50 items, so a larger page would show
+// the model 50 rows and skip the rest; page-based tools cap their own size.
+const LIST_PAGE_CAP = 50;
+
 // Idempotency keys: a UUID other than the all-zero UUID, which WARP treats as
 // no request id (it never replays).
 const NIL_UUID = "00000000-0000-0000-0000-000000000000";
@@ -43,18 +47,21 @@ export function registerNumberTools(
     {
       title: "List your numbers",
       description:
-        "List the telephone numbers you own, with each number's voice/SMS configuration state. Use to browse or audit your DID/TFN inventory; filter by status, type, search text, or configuration flags. To find NEW purchasable numbers use num_search instead; to inspect one owned number use num_get.",
+        "List the telephone numbers you own, with each number's voice/SMS configuration state. Use to browse or audit your DID/TFN inventory; filter by status, type, search text or configuration flags, and sort by an inventory column. data carries numbers, page, size and total_elements: page through with page (1-based) until page x size reaches total_elements. Up to 50 numbers per page. To find NEW purchasable numbers use num_search instead; to inspect one owned number use num_get.",
       inputSchema: {
         page: z
           .number()
           .int()
+          .min(1)
           .optional()
           .describe("Page number, 1-based (default 1)"),
         size: z
           .number()
           .int()
+          .min(1)
+          .max(LIST_PAGE_CAP)
           .optional()
-          .describe("Results per page (default 50)"),
+          .describe(`Results per page, 1-${LIST_PAGE_CAP} (default 50)`),
         status: z
           .enum(["active", "held", "released", "all"])
           .optional()
@@ -75,21 +82,28 @@ export function registerNumberTools(
           .boolean()
           .optional()
           .describe("Filter to numbers with (true) or without (false) SMS configuration"),
+        sort_by: z
+          .enum([
+            "tn",
+            "friendly_name",
+            "number_type",
+            "voice",
+            "sms",
+            "cnam_enabled",
+            "e911_enabled",
+            "cnam_display_name",
+            "acquired_at",
+          ])
+          .optional()
+          .describe("Inventory column to sort by"),
+        sort_order: z
+          .enum(["asc", "desc"])
+          .optional()
+          .describe("Sort direction (default asc)"),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ page, size, status, type, search, voice_configured, sms_configured }) =>
-      formatResponse(
-        await client.get("/v1/numbers", {
-          page,
-          size,
-          status,
-          type,
-          search,
-          voice_configured,
-          sms_configured,
-        })
-      )
+    async (args) => formatResponse(await client.get("/v1/numbers", args))
   );
 
   server.registerTool(
@@ -150,6 +164,7 @@ export function registerNumberTools(
         page: z
           .number()
           .int()
+          .min(1)
           .optional()
           .describe(
             "Page number, 1-based (default 1). Has no effect on a toll-free search that reached the registry (per_search_limit in the response)"
@@ -157,8 +172,10 @@ export function registerNumberTools(
         size: z
           .number()
           .int()
+          .min(1)
+          .max(LIST_PAGE_CAP)
           .optional()
-          .describe("Results per page (default 25)"),
+          .describe(`Results per page, 1-${LIST_PAGE_CAP} (default 25)`),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -197,7 +214,7 @@ export function registerNumberTools(
     {
       title: "Get a number",
       description:
-        "Get one telephone number you own, including its voice and SMS usage configuration. Use after num_list to inspect a specific TN before updating it with num_update_voice, num_update_sms, or num_update_metadata.",
+        "Get one telephone number you own, including its voice and SMS usage configuration. When sms_usage.messaging_status is failed, messaging_failure_reason says why carrier setup failed, and messaging_failure_retryable false means attaching it again cannot help (absent: a retry may help). Use after num_list to inspect a TN before updating it with num_update_voice, num_update_sms or num_update_metadata. Errors: TN_NOT_OWNED (404).",
       inputSchema: { tn },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -206,11 +223,23 @@ export function registerNumberTools(
   );
 
   server.registerTool(
+    "num_get_pricing",
+    {
+      title: "Get number pricing",
+      description:
+        "Get your effective monthly price for a local DID and for a toll-free number: your plan's price, else your customer override, else the list price (the same order billing uses). Each entry carries sku_code and monthly_rate (null when no price is configured). Use before num_order / num_bulk_order to tell the user what a number will cost each month. Errors: NO_ACTIVE_CUSTOMER (403), INTERNAL_ERROR (500).",
+      inputSchema: {},
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    async () => formatResponse(await client.get("/v1/numbers/pricing"))
+  );
+
+  server.registerTool(
     "num_update_metadata",
     {
       title: "Update number metadata",
       description:
-        "Update the friendly name and/or description on a number you own. Use to label numbers for humans; for routing/E911/CNAM use num_update_voice, for messaging use num_update_sms. Errors: INVALID_REQUEST, TN_NOT_OWNED.",
+        "Update the friendly name and/or description on a number you own. Use to label numbers for humans; for routing/E911/CNAM use num_update_voice, for messaging use num_update_sms. Errors: INVALID_REQUEST (400), TN_NOT_OWNED (404), ASSIGNMENT_BUSY (503 with Retry-After: another change to the number is running; retry).",
       inputSchema: {
         tn,
         friendly_name: z
@@ -551,7 +580,7 @@ export function registerNumberTools(
     {
       title: "Clear voice configuration",
       description:
-        "Remove the voice usage row from a number you own, DISABLING voice routing on it (inbound calls will stop routing). To change routing instead of removing it, use num_update_voice. Errors: TN_NOT_OWNED.",
+        "Remove the voice usage row from a number you own, DISABLING voice routing on it (inbound calls will stop routing). To change routing instead of removing it, use num_update_voice. Errors: TN_NOT_OWNED (404), ASSIGNMENT_BUSY (503 with Retry-After: another change to the number is running; retry).",
       inputSchema: { tn },
       annotations: DESTRUCTIVE_ANNOTATIONS,
     },
@@ -610,7 +639,7 @@ export function registerNumberTools(
     {
       title: "Clear SMS configuration",
       description:
-        "Remove the SMS usage row from a number you own, disabling SMS on it. To change SMS settings instead of removing them, use num_update_sms. Errors: TN_NOT_OWNED.",
+        "Remove the SMS usage row from a number you own, disabling SMS on it. To change SMS settings instead of removing them, use num_update_sms. Errors: TN_NOT_OWNED (404).",
       inputSchema: { tn },
       annotations: DESTRUCTIVE_ANNOTATIONS,
     },

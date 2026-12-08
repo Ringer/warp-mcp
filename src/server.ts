@@ -5,6 +5,7 @@ import { registerAnalyticsTools } from "./tools/analytics.js";
 import { registerBillingTools } from "./tools/billing.js";
 import { registerMessagingTools } from "./tools/messaging.js";
 import { registerNumberTools } from "./tools/numbers.js";
+import { registerNumberOperationTools } from "./tools/number-operations.js";
 import { registerPortingTools } from "./tools/porting.js";
 import { registerTeamTools } from "./tools/team.js";
 import { registerTrunkTools } from "./tools/trunks.js";
@@ -33,6 +34,7 @@ export function createServer(client: WarpClient): McpServer {
   registerBillingTools(server, client);
   registerMessagingTools(server, client);
   registerNumberTools(server, client);
+  registerNumberOperationTools(server, client);
   registerPortingTools(server, client);
   registerTeamTools(server, client);
   registerTrunkTools(server, client);
