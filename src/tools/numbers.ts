@@ -450,11 +450,9 @@ export function registerNumberTools(
         voice_destination: z
           .string()
           .optional()
-          .describe("Primary inbound voice destination (e.g. SIP URI or endpoint)"),
-        voice_failover_destination: z
-          .string()
-          .optional()
-          .describe("Failover destination used when the primary is unreachable"),
+          .describe(
+            "A SIP URI every call to this number is sent to, used exactly as written as the request URI: the dialed number is not added to it and the trunk's inbound number format does not apply. Used when voice_routing_type is trunk or unset, where it takes precedence over the trunk's endpoints and registered devices (they are not tried); with routing unset it delivers calls on its own. Not used for forward or reject. Not checked when saved: a value that is not a SIP URI fails every call to the number with 503. Omitted leaves it unchanged; an empty string (or only spaces) clears it, after which the trunk's endpoints or registered devices receive the calls. Example: sip:+13035550100@pbx.example.com:5060"
+          ),
         e911_enabled: z
           .boolean()
           .optional()
@@ -497,7 +495,6 @@ export function registerNumberTools(
       trunk_id,
       voice_routing_type,
       voice_destination,
-      voice_failover_destination,
       e911_enabled,
       e911_address_id,
       cnam_enabled,
@@ -510,7 +507,6 @@ export function registerNumberTools(
           trunk_id,
           voice_routing_type,
           voice_destination,
-          voice_failover_destination,
           e911_enabled,
           e911_address_id,
           cnam_enabled,

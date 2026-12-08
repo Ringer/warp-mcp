@@ -589,6 +589,32 @@ describe("warp-mcp server", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("num_update_voice clears voice_destination with an empty string and has no failover field", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ success: true, data: {} }));
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const { tools } = await client.listTools();
+    const voice = tools.find((t) => t.name === "num_update_voice");
+    const props = Object.keys(
+      (voice?.inputSchema as { properties: Record<string, unknown> })
+        .properties
+    );
+    expect(props).toContain("voice_destination");
+    expect(props).not.toContain("voice_failover_destination");
+
+    await client.callTool({
+      name: "num_update_voice",
+      arguments: {
+        tn: "3035551234",
+        voice_destination: "",
+        voice_failover_destination: "sip:backup@pbx.example.com",
+      },
+    });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      voice_destination: "",
+    });
+  });
+
   it("num_update_voice sends forward routing and refuses a SIP URI", async () => {
     fetchMock.mockResolvedValue(jsonResponse({ success: true, data: {} }));
     const client = await connectedClient(new WarpClient(TEST_CONFIG));

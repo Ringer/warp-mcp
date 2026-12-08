@@ -2,7 +2,7 @@
 
 ## 1.2.0
 
-**Requires the WARP API release of 2026-12-07 or later** (per-number bulk outcome codes, `TN_ALREADY_OWNED`, `IDEMPOTENCY_MISMATCH`, single-number replay by Idempotency-Key on assign and release, and phone-number-only forwarding). Against an older api-gateway, a same-key `num_order` retry after a timeout answers 409 `TN_ALREADY_ASSIGNED` even when the number is on your account, and the bulk per-number codes below are not emitted.
+**Requires the WARP API release of 2026-12-07 or later** (per-number bulk outcome codes, `TN_ALREADY_OWNED`, `IDEMPOTENCY_MISMATCH`, single-number replay by Idempotency-Key on assign and release, phone-number-only forwarding, and the voice destination clear and failover removal). Against an older api-gateway, a same-key `num_order` retry after a timeout answers 409 `TN_ALREADY_ASSIGNED` even when the number is on your account, and the bulk per-number codes below are not emitted.
 
 Number purchases are safe to retry (Ringer/warp-mcp#9; tracks WARP teliax/ringer-warp#454, #455, #456).
 
@@ -20,6 +20,8 @@ Number purchases are safe to retry (Ringer/warp-mcp#9; tracks WARP teliax/ringer
   - Its description now names the spec's errors: `TRUNK_CLASS_MISMATCH`, `TRUNK_UNOWNED`, `CNAM_LISTING_NOT_AVAILABLE`, `TNIQ_ERROR`, `PROVIDER_UPSTREAM_ERROR`, `ASSIGNMENT_BUSY`, `PUBLICATION_UNRESOLVED`.
   - The `cnam_enabled` text is corrected: it is the inbound caller-name dip, not outbound CNAM.
   - `cnam_display_name` is the outbound listing name; an empty string clears it.
+  - **Removed (breaking):** `voice_failover_destination`. The WARP API no longer accepts or returns it.
+  - `voice_destination` now carries the spec's description: a SIP URI every call is sent to, used as written. Omitted leaves it unchanged; an empty string clears it.
 - Every tool description stays within 1,024 characters (OpenAI Chat Completions rejects longer function descriptions); a test enforces it. The detail moved into parameter descriptions and the knowledge base.
 - In-server knowledge base (`warp-guide` prompt and server instructions) updated with the same outcomes, retry rule, bulk inputs and the `PROVIDER_UPSTREAM_ERROR` code.
 
