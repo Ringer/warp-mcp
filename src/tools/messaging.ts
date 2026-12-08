@@ -13,6 +13,7 @@ import { isValidUuid } from "../utils/validation.js";
 const page = z
   .number()
   .int()
+  .min(1)
   .optional()
   .describe("Page number, 1-based (default 1)");
 
@@ -742,15 +743,17 @@ export function registerMessagingTools(
     {
       title: "List campaign numbers",
       description:
-        "List the telephone numbers attached to one of your 10DLC campaigns. Use to verify which numbers can send under a campaign; for account-wide messaging status of every DID use msg_list_numbers. Errors: NOT_FOUND (404), TNIQ_ERROR (502).",
+        "List the numbers attached to one of your 10DLC campaigns; only numbers you own are listed. Each item is one number on the campaign: phone_number (E.164); assigned_at, when the number was added to the campaign (null when not recorded); messaging_status, failure_reason and retryable, with the same values and meaning as on the messaging numbers list (a number added to a campaign is pending until carrier setup completes, then active; only active numbers can send); and ready_at, when carrier setup was confirmed (null until then). messaging_status is unknown when no attach of the number to this campaign is recorded. Attach a failed number again (msg_assign_numbers) only when retryable is true. data.pagination carries page, per_page, total and total_pages; up to 50 per page. For every number on the account use msg_list_numbers. Errors: NOT_FOUND (404); INTERNAL_ERROR (500); TNIQ_ERROR (502).",
       inputSchema: {
         id: campaignId,
         page,
         per_page: z
           .number()
           .int()
+          .min(1)
+          .max(50)
           .optional()
-          .describe("Page size (default 50, max 500)"),
+          .describe("Numbers per page, 1-50 (default 50; the API allows 500, this tool shows 50)"),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
