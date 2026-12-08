@@ -101,8 +101,13 @@ export type OutcomeKind = "bulk" | "attach" | "detach";
 
 const SUMMARY_CUT_NOTE =
   "Full results truncated; the summary above is complete.";
-const JSON_CUT_HINT =
-  "The summary in the next block is complete: it gives the counts, every failed number and every extras outcome that is not ok or queued.";
+const JSON_CUT_HINT: Record<OutcomeKind, string> = {
+  bulk: "The summary in the next block is complete: it gives the counts, every failed number and every extras outcome that is not ok or queued.",
+  attach:
+    "The summary in the next block is complete: it gives the counts, the statuses, every moved number and every failed number.",
+  detach:
+    "The summary in the next block is complete: it gives the counts and every failed number.",
+};
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj =>
@@ -161,15 +166,48 @@ function bulkSummary(data: unknown): string[] | null {
   return lines;
 }
 
-function failedEntryLine(f: Obj): string {
-  const retry =
-    f.retryable === true
-      ? "retryable"
-      : f.retryable === false
-        ? "not retryable"
-        : "retryable not stated";
-  const message = f.message ? `: ${String(f.message)}` : "";
-  return `${String(f.tn)}: ${f.reason ? String(f.reason) : "failed"} (${retry})${message}`;
+// Attach/detach failures grouped by reason, retryable flag and message, so
+// a mass failure is one line with its numbers rather than one line (and one
+// copy of the message) per number.
+function failedGroupLines(failed: Obj[]): string[] {
+  const groups = new Map<string, { head: string; message: string; tns: string[] }>();
+  for (const f of failed) {
+    const reason = f.reason ? String(f.reason) : "failed";
+    const retry =
+      f.retryable === true
+        ? "retryable"
+        : f.retryable === false
+          ? "not retryable"
+          : "retryable not stated";
+    const message = f.message ? String(f.message) : "";
+    const key = JSON.stringify([reason, retry, message]);
+    const group = groups.get(key) ?? {
+      head: `${reason}, ${retry}`,
+      message,
+      tns: [],
+    };
+    group.tns.push(String(f.tn));
+    groups.set(key, group);
+  }
+  return [...groups.values()].map(
+    (g) =>
+      `${g.head} (${g.tns.length}): ${g.tns.join(", ")}.${g.message ? ` Message: ${g.message}` : ""}`
+  );
+}
+
+function movedLine(m: Obj): string {
+  if (m.moved_from_other_account === true) {
+    return `${String(m.tn)} (from another account)`;
+  }
+  if (isObj(m.moved_from)) {
+    const from = m.moved_from;
+    const id = from.campaign_id ? String(from.campaign_id) : "unknown";
+    const extra = [from.description, from.usecase, from.status]
+      .filter((v) => typeof v === "string" && v !== "")
+      .join(", ");
+    return `${String(m.tn)} (from your campaign ${id}${extra ? `: ${extra}` : ""})`;
+  }
+  return String(m.tn);
 }
 
 // Campaign attach: { assigned, statuses, moved, failed } (no envelope).
@@ -199,11 +237,8 @@ function campaignSummary(data: unknown, kind: "attach" | "detach"): string[] | n
     if (moved.length > 0) {
       lines.push(
         `Moved from another campaign (all ${moved.length}): ${moved
-          .map(
-            (m) =>
-              `${String(m.tn)}${m.moved_from_other_account === true ? " (from another account)" : ""}`
-          )
-          .join(", ")}`
+          .map(movedLine)
+          .join("; ")}`
       );
     }
   } else {
@@ -212,8 +247,10 @@ function campaignSummary(data: unknown, kind: "attach" | "detach"): string[] | n
     );
   }
   if (failed.length > 0) {
-    lines.push(`Failed numbers (all ${failed.length}):`);
-    for (const f of failed) lines.push(failedEntryLine(f));
+    lines.push(
+      `Failed numbers (all ${failed.length}), by reason (reason, retryable (count): numbers. Message):`
+    );
+    lines.push(...failedGroupLines(failed));
   } else {
     lines.push("Failed numbers: none.");
   }
@@ -238,7 +275,7 @@ export function formatOutcomeList(data: unknown, kind: OutcomeKind): ToolResult 
   if (cut) lines.push(SUMMARY_CUT_NOTE);
   return {
     content: [
-      { type: "text", text: truncateText(text, JSON_CUT_HINT) },
+      { type: "text", text: truncateText(text, JSON_CUT_HINT[kind]) },
       { type: "text", text: lines.join("\n") },
     ],
   };

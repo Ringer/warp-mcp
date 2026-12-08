@@ -277,6 +277,7 @@ describe("warp-mcp server", () => {
     const content = result.content as Array<{ type: string; text: string }>;
     expect(content[0].text).toContain("[truncated");
     expect(content[0].text).toContain("summary in the next block is complete");
+    expect(content[0].text).toContain("extras");
     const summary = content[1].text;
     expect(summary).toContain("total 200, succeeded 199, failed 1");
     expect(summary).toContain("3035550190: not_returned");
@@ -300,7 +301,13 @@ describe("warp-mcp server", () => {
       jsonResponse({
         assigned,
         statuses,
-        moved: [{ tn: assigned[5], moved_from_other_account: true }],
+        moved: [
+          { tn: assigned[5], moved_from_other_account: true },
+          {
+            tn: assigned[6],
+            moved_from: { campaign_id: "COLD123", usecase: "MIXED" },
+          },
+        ],
         failed: [
           {
             tn: "13039999999",
@@ -321,15 +328,48 @@ describe("warp-mcp server", () => {
     const content = result.content as Array<{ type: string; text: string }>;
     expect(content[0].text).toContain("[truncated");
     const summary = content[1].text;
-    expect(summary).toContain("assigned 1100, moved 1, failed 1");
+    expect(content[0].text).toContain("every failed number");
+    expect(content[0].text).not.toContain("extras");
+    expect(summary).toContain("assigned 1100, moved 2, failed 1");
     expect(summary).toContain("statuses: active 100, pending 1000");
     expect(summary).toContain(
-      "13039999999: campaign_cnp_mismatch (not retryable): this number needs a campaign whose CNP is Sinch"
+      "campaign_cnp_mismatch, not retryable (1): 13039999999. Message: this number needs a campaign whose CNP is Sinch"
     );
     expect(summary).toContain(`${assigned[5]} (from another account)`);
+    expect(summary).toContain(`${assigned[6]} (from your campaign COLD123: MIXED)`);
     expect(summary).toContain(
       "Full results truncated; the summary above is complete."
     );
+  });
+
+  it("msg_assign_numbers groups failures by reason so a mass failure stays small", async () => {
+    const message =
+      "this number is not ready for messaging yet; it was ordered moments ago and carrier setup has not started, so attach it again in a few minutes";
+    const failed = Array.from({ length: 1000 }, (_, i) => ({
+      tn: String(13035550000 + i),
+      reason: i < 990 ? "number_not_ready" : "not_owned",
+      message: i < 990 ? message : "you do not own this number",
+      retryable: i < 990,
+    }));
+    fetchMock.mockResolvedValue(
+      jsonResponse({ assigned: [], statuses: {}, moved: [], failed })
+    );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "msg_assign_numbers",
+      arguments: { id: "CABC123", phone_numbers: failed.map((f) => f.tn) },
+    });
+
+    const summary = (result.content as Array<{ type: string; text: string }>)[1]
+      .text;
+    expect(summary).toContain("assigned 0, moved 0, failed 1000");
+    expect(summary).toContain("number_not_ready, retryable (990): 13035550000, ");
+    expect(summary).toContain("not_owned, not retryable (10): 13035550990, ");
+    expect(summary.split(message).length - 1).toBe(1);
+    for (const f of failed) expect(summary).toContain(f.tn);
+    // 1,000 numbers at 13 characters each, plus one line per reason.
+    expect(summary.length).toBeLessThan(14_000);
   });
 
   it("msg_remove_numbers summarises a small result without a truncation note", async () => {
@@ -357,7 +397,7 @@ describe("warp-mcp server", () => {
     expect(JSON.parse(content[0].text).removed).toEqual(["13035550000"]);
     expect(content[1].text).toContain("removed 1, failed 1");
     expect(content[1].text).toContain(
-      "13035550001: upstream_busy (retryable): the registry is busy"
+      "upstream_busy, retryable (1): 13035550001. Message: the registry is busy"
     );
     expect(content[1].text).not.toContain("truncated");
   });
@@ -466,6 +506,7 @@ describe("warp-mcp server", () => {
       "statuses",
       "moved_from_other_account",
       "retryable",
+      "a failed number is retried by attaching it again only when its `retryable` flag (msg_list_numbers) is true",
       "not_found",
       "not_owned",
       "lookup_error",
