@@ -294,4 +294,131 @@ describe("tools match the customer spec", () => {
     }
     expect(d).toContain("NOT delivered");
   });
+  // -------------------------------------------------------------------
+  // Account, network, billing
+  // -------------------------------------------------------------------
+
+  it("net_get_vendor_ips passes trunk_id", async () => {
+    const sent = await call("net_get_vendor_ips", { trunk_id: UUID });
+    expect(sent.method).toBe("GET");
+    expect(sent.path).toBe("/v1/network/vendor-ips");
+    expect(sent.query).toEqual({ trunk_id: UUID });
+  });
+
+  it("bill_get_ledger_statement passes from and to", async () => {
+    const sent = await call("bill_get_ledger_statement", {
+      from: "2026-11-01",
+      to: "2026-12-01",
+    });
+    expect(sent.path).toBe("/v1/billing/ledger/statement");
+    expect(sent.query).toEqual({ from: "2026-11-01", to: "2026-12-01" });
+  });
+
+  it("bill_pay generates an Idempotency-Key, sends dollar strings and returns the key", async () => {
+    const sent = await call(
+      "bill_pay",
+      { amount: "100.00", invoice_id: "inv-1" },
+      { success: true, data: { status: "succeeded" } },
+      201
+    );
+    expect(sent.method).toBe("POST");
+    expect(sent.path).toBe("/v1/billing/payments");
+    expect(sent.body).toEqual({ amount: "100.00", invoice_id: "inv-1" });
+    const key = sent.headers["Idempotency-Key"];
+    expect(key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(sent.text).toContain(`idempotency_key "${key}"`);
+  });
+
+  it("bill_pay sends a caller-supplied key and refuses a numeric amount", async () => {
+    const sent = await call("bill_pay", {
+      amount: "25",
+      payment_method_id: "card-1",
+      idempotency_key: "pay-2026-12-08-a",
+    });
+    expect(sent.headers["Idempotency-Key"]).toBe("pay-2026-12-08-a");
+    expect(sent.body).toEqual({ amount: "25", payment_method_id: "card-1" });
+
+    fetchMock.mockReset();
+    const bad = await client.callTool({
+      name: "bill_pay",
+      arguments: { amount: 25 },
+    });
+    expect(bad.isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("bill_update_auto_recharge PUTs dollar strings", async () => {
+    const sent = await call("bill_update_auto_recharge", {
+      enabled: true,
+      threshold: "250.00",
+      amount: "500.00",
+    });
+    expect(sent.method).toBe("PUT");
+    expect(sent.path).toBe("/v1/billing/auto-recharge");
+    expect(sent.body).toEqual({
+      enabled: true,
+      threshold: "250.00",
+      amount: "500.00",
+    });
+  });
+
+  it("the card tools call the payment-method and payment routes", async () => {
+    const cases: Array<[string, Record<string, unknown>, string, string, Record<string, string>]> = [
+      ["bill_list_payment_methods", {}, "GET", "/v1/billing/payment-methods", {}],
+      ["bill_set_default_payment_method", { id: "card-1" }, "POST", "/v1/billing/payment-methods/card-1/default", {}],
+      ["bill_remove_payment_method", { id: "card-1", new_default: "card-2" }, "DELETE", "/v1/billing/payment-methods/card-1", { new_default: "card-2" }],
+      ["bill_list_payments", { limit: 5 }, "GET", "/v1/billing/payments", { limit: "5" }],
+      ["bill_get_payments_overview", {}, "GET", "/v1/billing/payments/overview", {}],
+      ["bill_get_payment", { id: "pay-1" }, "GET", "/v1/billing/payments/pay-1", {}],
+      ["bill_get_payment_receipt", { id: "pay-1" }, "GET", "/v1/billing/payments/pay-1/receipt", {}],
+      ["bill_get_auto_recharge", {}, "GET", "/v1/billing/auto-recharge", {}],
+    ];
+    for (const [name, args, method, path, query] of cases) {
+      fetchMock.mockReset();
+      const sent = await call(name, args);
+      expect(sent.method, name).toBe(method);
+      expect(sent.path, name).toBe(path);
+      expect(sent.query, name).toEqual(query);
+    }
+  });
+
+  it("bill_get_invoice_pdf returns the PDF as an embedded resource", async () => {
+    const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]);
+    fetchMock.mockResolvedValue(
+      new Response(pdf, {
+        status: 200,
+        headers: { "Content-Type": "application/pdf" },
+      })
+    );
+    const result = await client.callTool({
+      name: "bill_get_invoice_pdf",
+      arguments: { invoice_id: "inv-9" },
+    });
+    expect(new URL(String(fetchMock.mock.calls[0][0])).pathname).toBe(
+      "/v1/invoices/inv-9/pdf"
+    );
+    const content = result.content as Array<Record<string, any>>;
+    const res = content.find((c) => c.type === "resource")?.resource;
+    expect(res.mimeType).toBe("application/pdf");
+    expect(Buffer.from(res.blob, "base64")).toEqual(Buffer.from(pdf));
+    expect(res.uri).toBe("warp://invoices/inv-9.pdf");
+  });
+
+  it("bill_get_invoice_pdf reports a JSON error as an error", async () => {
+    const result = await (async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse(
+          { success: false, error: { code: "GATEWAY_UNAVAILABLE", message: "x" } },
+          503
+        )
+      );
+      return client.callTool({
+        name: "bill_get_invoice_pdf",
+        arguments: { invoice_id: "inv-9" },
+      });
+    })();
+    expect(result.isError).toBe(true);
+    const content = result.content as Array<{ text: string }>;
+    expect(content[0].text).toContain("GATEWAY_UNAVAILABLE");
+  });
 });

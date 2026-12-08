@@ -52,7 +52,7 @@ export function registerAccountTools(
     {
       title: "Get account capacity",
       description:
-        "Get your account's per-class × per-direction CPS (calls-per-second) and channel capacity ceilings. Use when planning traffic loads or diagnosing capacity-related call rejections.",
+        "Get your account's per-class × per-direction CPS (calls-per-second) and channel capacity ceilings (cps_/ch_ × in/out × tollfree, international, interstate, intrastate, local, zone1). Trunk capacity must fit under these. Use when planning traffic or diagnosing capacity-related call rejections. Errors: NO_ACTIVE_CUSTOMER; NOT_FOUND (404); INTERNAL_ERROR (500).",
       inputSchema: {},
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -64,7 +64,7 @@ export function registerAccountTools(
     {
       title: "Get prepaid balance",
       description:
-        "Get your prepaid balance and currency. Use for a quick balance check; for the full billing snapshot (credit limit, available, suspension flag) use bill_get_balance. POSTPAID customers always see prepaid_balance=0.",
+        "Get your prepaid balance and currency. Use for a quick balance check; for the full billing snapshot (credit limit, available, suspension flag) use bill_get_balance. POSTPAID customers always see prepaid_balance=0. Errors: NO_ACTIVE_CUSTOMER; NOT_FOUND (404, no active customer is bound to the key); INTERNAL_ERROR (500).",
       inputSchema: {},
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -76,7 +76,7 @@ export function registerAccountTools(
     {
       title: "Get capacity utilization",
       description:
-        "Get your aggregate CPS/channel capacity and current concurrent usage across trunk groups. Use to check how close live traffic is to capacity ceilings. current_* fields are null when live counters cannot be read (counters_available=false).",
+        "Get your aggregate CPS/channel capacity and current concurrent usage across trunk groups. Use to check how close live traffic is to the capacity ceilings. counters_available is false (and the current_* fields null) when live counters cannot be read. Errors: NO_ACTIVE_CUSTOMER; INTERNAL_ERROR (500).",
       inputSchema: {},
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -89,7 +89,7 @@ export function registerAccountTools(
     {
       title: "List permission scope catalog",
       description:
-        "List every permission scope in the WARP platform registry, grouped by category. Use when building or editing team roles or API keys to see what scopes exist. Requires the team:read scope.",
+        "List every permission scope in the WARP platform registry, grouped by category. Use when building or editing team roles or API keys to see what scopes exist. Requires the team:read scope. Errors: INTERNAL_ERROR (500).",
       inputSchema: {},
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -101,7 +101,7 @@ export function registerAccountTools(
     {
       title: "Get WARP SIP ingress servers",
       description:
-        "Get the customer-facing WARP SIP edge servers (UDP/TCP/TLS hosts, IPs, ports) to point a trunk or PBX at. Use when configuring SIP endpoints or firewall rules toward WARP.",
+        "Get the customer-facing WARP SIP edge: domain, region, servers (UDP/TCP/TLS hosts, IPs, ports) and trunk_host_pattern (the per-trunk address form). Point a trunk or PBX at these, or use them for firewall rules toward WARP.",
       inputSchema: {},
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -113,11 +113,18 @@ export function registerAccountTools(
     {
       title: "Get WARP origination IPs",
       description:
-        "Get the WARP egress/origination IPs you must allowlist in your firewall for symmetric SIP signaling. Use when inbound calls from WARP are being blocked or when setting up a new network edge.",
-      inputSchema: {},
+        "Get the WARP addresses you must allow on your firewall for SIP from WARP. Without trunk_id: the platform list. With trunk_id (one of your trunks): the list for that trunk; a trunk with its own dedicated address gets that address in place of the shared one, followed by the two ingress addresses. Use when calls from WARP are blocked or when setting up a new network edge. Errors: INVALID_PARAM (400); NO_ACTIVE_CUSTOMER; NOT_FOUND (404, not your trunk); INTERNAL_ERROR (500).",
+      inputSchema: {
+        trunk_id: z
+          .string()
+          .refine(isValidUuid, "Must be a UUID")
+          .optional()
+          .describe("Trunk UUID (from trunk_list); returns the list for that trunk"),
+      },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async () => formatResponse(await client.get("/v1/network/vendor-ips"))
+    async ({ trunk_id }) =>
+      formatResponse(await client.get("/v1/network/vendor-ips", { trunk_id }))
   );
 
   server.registerTool(
@@ -125,7 +132,7 @@ export function registerAccountTools(
     {
       title: "List API keys",
       description:
-        "List your API keys with their scopes and prefixes (secrets are never returned). Use to audit which keys exist and what they can do. Requires the api_keys:read scope.",
+        "List your API keys with their scopes and prefixes (secrets are never returned). include_revoked (default false) adds revoked keys. Requires the api_keys:read scope. Errors: FORBIDDEN (403); INTERNAL_ERROR (500).",
       inputSchema: {
         customer_id: customerId,
         include_revoked: z
@@ -148,7 +155,7 @@ export function registerAccountTools(
     {
       title: "Get an API key",
       description:
-        "Get one API key's metadata and scopes by key UUID (never the secret). Use to inspect a specific key found via key_list. Requires the api_keys:read scope.",
+        "Get one API key's metadata and scopes by key UUID (data: key, scopes; never the secret). Use to inspect a key found via key_list. Requires the api_keys:read scope. Errors: INVALID_ID (400); NOT_FOUND (404); INTERNAL_ERROR (500).",
       inputSchema: {
         customer_id: customerId,
         key_id: z
@@ -169,7 +176,7 @@ export function registerAccountTools(
     {
       title: "Get API key audit trail",
       description:
-        "Get the most recent 100 audit events (create/rotate/revoke/auth activity) for one API key. Use when investigating suspicious key usage or verifying rotation history. Requires the api_keys:read scope.",
+        "Get the most recent 100 audit events (create/rotate/revoke/auth activity) for one API key. Use when investigating suspicious key usage or verifying rotation history. Requires the api_keys:read scope. Errors: INVALID_ID (400); NOT_FOUND (404); INTERNAL_ERROR (500).",
       inputSchema: {
         customer_id: customerId,
         key_id: z
@@ -192,7 +199,7 @@ export function registerAccountTools(
     {
       title: "Get customer-wide API key audit trail",
       description:
-        "Get the most recent 100 audit events across ALL of your API keys. Use for a security review of key activity account-wide; for a single key's history use key_get_audit. Requires the api_keys:read scope.",
+        "Get the most recent 100 audit events across ALL of your API keys. Use for an account-wide review of key activity; for one key use key_get_audit. Requires the api_keys:read scope. Errors: FORBIDDEN (403); INTERNAL_ERROR (500).",
       inputSchema: { customer_id: customerId },
       annotations: READ_ONLY_ANNOTATIONS,
     },

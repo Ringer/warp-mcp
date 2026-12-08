@@ -19,8 +19,15 @@ function isErrorResponse(value: unknown): value is ErrorResponse {
   );
 }
 
+export type ToolContent =
+  | { type: "text"; text: string }
+  | {
+      type: "resource";
+      resource: { uri: string; mimeType: string; blob: string };
+    };
+
 export interface ToolResult {
-  content: Array<{ type: "text"; text: string }>;
+  content: ToolContent[];
   isError?: boolean;
   [key: string]: unknown;
 }
@@ -285,5 +292,48 @@ export function errorResult(message: string): ToolResult {
   return {
     content: [{ type: "text" as const, text: `Error: ${message}` }],
     isError: true,
+  };
+}
+
+// Largest file a tool returns inline. A port document may be 25 MB; base64
+// grows it by a third, which is more than an MCP client should be handed in
+// one tool result.
+const MAX_BINARY_BYTES = 10 * 1024 * 1024;
+
+function isBinaryBody(
+  value: unknown
+): value is { _binary: true; contentType: string; bytes: Uint8Array } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { _binary?: unknown })._binary === true
+  );
+}
+
+// Formats a binary download as an embedded MCP resource (base64 blob with its
+// MIME type) plus a one-line text note. Errors format as usual.
+export function formatBinary(data: unknown, uri: string): ToolResult {
+  if (!isBinaryBody(data)) return formatResponse(data);
+  const size = data.bytes.byteLength;
+  if (size > MAX_BINARY_BYTES) {
+    return errorResult(
+      `The file is ${size.toLocaleString()} bytes, more than the ${MAX_BINARY_BYTES.toLocaleString()} bytes this tool returns inline. Download it in the WARP portal instead.`
+    );
+  }
+  return {
+    content: [
+      {
+        type: "text",
+        text: `${data.contentType}, ${size.toLocaleString()} bytes, attached as ${uri}.`,
+      },
+      {
+        type: "resource",
+        resource: {
+          uri,
+          mimeType: data.contentType,
+          blob: Buffer.from(data.bytes).toString("base64"),
+        },
+      },
+    ],
   };
 }
