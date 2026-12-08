@@ -399,7 +399,7 @@ export function registerMessagingTools(
     {
       title: "List requests to share a brand",
       description:
-        "List the requests other WARP accounts made to share one of your brands: every open request and the last 20 decided ones, newest first. Each row: id, object_type, tcr_id, state (pending, granted, denied, revoked, left), requesting_company, requested_by_email (null when made with an API key), created_at, decided_at. Only the account that holds the brand sees them. Answer one with msg_grant_claim_request or msg_deny_claim_request. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: NOT_FOUND (404); TNIQ_ERROR (502); INTERNAL_ERROR (500).",
+        "List the requests other WARP accounts made to share one of your brands: every open request and the last 20 decided ones, newest first. Each row: id, object_type, tcr_id, state (pending, granted, denied, revoked, left), requesting_company, requested_by_email (null when made with an API key or by Ringer support), requested_by_ringer (true when Ringer support made the request on the requesting account's behalf), created_at, decided_at. Only the account that holds the brand sees them. Answer one with msg_grant_claim_request or msg_deny_claim_request. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: NOT_FOUND (404); TNIQ_ERROR (502); INTERNAL_ERROR (500).",
       inputSchema: { ...localPagingShape, id: brandId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -623,7 +623,7 @@ export function registerMessagingTools(
     {
       title: "List requests to share a campaign",
       description:
-        "List the requests other WARP accounts made to share one of your campaigns: every open request and the last 20 decided ones, newest first. Each row: id, object_type, tcr_id, state (pending, granted, denied, revoked, left), requesting_company, requested_by_email (null when made with an API key), created_at, decided_at. Only the account that holds the campaign sees them. Answer one with msg_grant_claim_request or msg_deny_claim_request. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: NOT_FOUND (404); TNIQ_ERROR (502); INTERNAL_ERROR (500).",
+        "List the requests other WARP accounts made to share one of your campaigns: every open request and the last 20 decided ones, newest first. Each row: id, object_type, tcr_id, state (pending, granted, denied, revoked, left), requesting_company, requested_by_email (null when made with an API key or by Ringer support), requested_by_ringer (true when Ringer support made the request on the requesting account's behalf), created_at, decided_at. Only the account that holds the campaign sees them. Answer one with msg_grant_claim_request or msg_deny_claim_request. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: NOT_FOUND (404); TNIQ_ERROR (502); INTERNAL_ERROR (500).",
       inputSchema: { ...localPagingShape, id: campaignId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
