@@ -448,4 +448,49 @@ describe("tools match the customer spec", () => {
       limit: "25",
     });
   });
+  // -------------------------------------------------------------------
+  // Team
+  // -------------------------------------------------------------------
+
+  it("the invitation and HubSpot tools call the team routes", async () => {
+    const cases: Array<[string, Record<string, unknown>, string, string]> = [
+      ["team_list_invitations", { customer_id: UUID }, "GET", `/v1/customers/${UUID}/invitations`],
+      ["team_revoke_invitation", { customer_id: UUID, invitation_id: UUID2 }, "DELETE", `/v1/customers/${UUID}/invitations/${UUID2}`],
+      ["team_list_hubspot_contacts", { customer_id: UUID }, "GET", `/v1/customers/${UUID}/hubspot-contacts`],
+    ];
+    for (const [name, args, method, path] of cases) {
+      fetchMock.mockReset();
+      const sent = await call(name, args);
+      expect(sent.method, name).toBe(method);
+      expect(sent.path, name).toBe(path);
+    }
+  });
+
+  it("team_create_role enforces the spec's limits before calling the API", async () => {
+    for (const args of [
+      { name: "x".repeat(65), display_name: "A", scopes: ["team:read"] },
+      { name: "a", display_name: "", scopes: ["team:read"] },
+      { name: "a", display_name: "A", scopes: [] },
+      { name: "a", display_name: "A", scopes: ["team:read"], description: "d".repeat(513) },
+    ]) {
+      const r = await client.callTool({
+        name: "team_create_role",
+        arguments: { customer_id: UUID, ...args },
+      });
+      expect(r.isError).toBe(true);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    const sent = await call("team_create_role", {
+      customer_id: UUID,
+      name: "billing_viewer",
+      display_name: "Billing Viewer",
+      scopes: ["billing:read"],
+    });
+    expect(sent.path).toBe(`/v1/customers/${UUID}/roles`);
+    expect(sent.body).toEqual({
+      name: "billing_viewer",
+      display_name: "Billing Viewer",
+      scopes: ["billing:read"],
+    });
+  });
 });
