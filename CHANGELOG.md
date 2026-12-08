@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0
+
+Number purchases are safe to retry (Ringer/warp-mcp#9; tracks WARP teliax/ringer-warp#454, #455, #456).
+
+- `num_order` now sends an `Idempotency-Key` header on every call. New optional `idempotency_key` input (UUID); when omitted the tool generates one per call and returns it in the result. The key identifies the purchase: calling again with the same key after an interrupted request, a timeout, `IDEMPOTENCY_IN_PROGRESS` or a 500 returns the number already bought under it instead of buying it again. A different key, or none, is a new order.
+- `num_order` description names the current outcomes: 409 `TN_ALREADY_OWNED` (already on your account, not bought again), 409 `TN_ALREADY_ASSIGNED` (held elsewhere, not on your account), `TN_UNAVAILABLE`, `PROVIDER_UPSTREAM_ERROR` (was `TNIQ_UPSTREAM_ERROR`), 409 `IDEMPOTENCY_IN_PROGRESS`, and 500 `INTERNAL_ERROR`, whose same-key resend is safe and never buys the number twice.
+- `num_bulk_order` description names the per-number `error` values: `already_owned`, `already_reserved`, `unconfirmed` (bought but not confirmed on the account; kept, so check your numbers before ordering again), `mirror_write_failed` (bought, not recorded, given back) and `not_returned` (bought, not recorded, and giving it back failed; support reconciles it; you are only billed for numbers on your account), plus the whole-request `TRUNK_CLASS_MISMATCH` and `IDEMPOTENCY_IN_PROGRESS` errors and the same-key resend after an interrupted request. It already required an idempotency key; unchanged.
+- In-server knowledge base (`warp-guide` prompt and server instructions) updated with the same outcomes and retry rule.
+
 ## 1.1.0
 
 **Breaking — requires api-gateway at or past the WARP Stage-4 CDR cutover.** Both CDR changes track a breaking change in the WARP Customer API; against an older gateway `cdr_get_details` ignores the new paging inputs and `cdr_export_csv` cannot complete.

@@ -124,7 +124,9 @@ When to reach for each:
 - \`num_search\` searches UPSTREAM purchasable inventory; the num_ list tool lists numbers the customer already OWNS (filters: status active|held|released|all, type did|tfn, search, voice_configured, sms_configured). Don't confuse the two.
 - Held numbers (assigned but not routed) become active by routing them to a trunk (voice config or bulk-route).
 - Voice config is where E911 and CNAM live — a number without e911 configured cannot legally carry outbound emergency-capable service; flag it when provisioning voice.
-- Per-TN errors: TN_NOT_OWNED (you don't own it), TN_ALREADY_ASSIGNED / TN_UNAVAILABLE (procurement), POI_LOCKED (release blocked), TRUNK_UNOWNED (whole-request 403 when routing to someone else's trunk).
+- Per-TN errors: TN_NOT_OWNED (you don't own it), POI_LOCKED (release blocked), TRUNK_UNOWNED (whole-request 403 when routing to someone else's trunk).
+- Ordering one number (\`num_order\`): TN_ALREADY_OWNED (409: the number is already on your account, bought under another request; nothing was bought again), TN_ALREADY_ASSIGNED (409: the number is held elsewhere, not on your account), TN_UNAVAILABLE, PROVIDER_UPSTREAM_ERROR, IDEMPOTENCY_IN_PROGRESS (409: the same Idempotency-Key is still running; retry shortly with the same key), INTERNAL_ERROR (500: the number was not assigned, or was bought but could not be confirmed on the account and may still be held upstream; a resend with the same Idempotency-Key is safe and never buys it twice; you are only billed for numbers on your account).
+- Ordering in bulk (\`num_bulk_order\`), per-number \`error\`: \`already_owned\` (already on your account; not bought again), \`already_reserved\` (held elsewhere, not on your account), \`unconfirmed\` (bought, but WARP could not confirm it on your account; it was kept, not given back, so check your numbers before ordering it again), \`mirror_write_failed\` (bought but could not be recorded, and was given back), \`not_returned\` (bought, could not be recorded, and giving it back failed too: not on your account but may still be held for you upstream; support reconciles it, and you are only billed for numbers on your account). Never tell a user an \`unconfirmed\` or \`not_returned\` number was not bought or was returned.
 
 ### port_ — Porting
 
@@ -172,7 +174,7 @@ Trunk lifecycle cautions:
 ## Workflow 2: Acquire and Configure a Number
 
 1. \`num_search\` — search purchasable inventory by NPA/NXX, state, city, rate center, digit pattern, or last-4 prefix. \`type\` defaults to \`did\`; use \`tfn\` for toll-free.
-2. \`num_order\` (assign) — procure one TN. Idempotent via an \`Idempotency-Key\` header. For up to 200 TNs at once use the bulk-assign tool: it REQUIRES a UUID Idempotency-Key, and per-TN failures do not abort the batch — always inspect the per-TN results.
+2. \`num_order\` (assign) — procure one TN. THIS COSTS MONEY. Every order carries an \`Idempotency-Key\` (UUID) that identifies the purchase: pass \`idempotency_key\`, or the tool generates one and returns it in its result. To retry the same order (interrupted request, timeout, IDEMPOTENCY_IN_PROGRESS, or a 500), call again with that same key: a number already bought under it is returned without being bought again; a new key is a new order. For up to 200 TNs at once use \`num_bulk_order\`: it REQUIRES a UUID Idempotency-Key (resend the same body with the same key after an interrupted request), and per-TN failures do not abort the batch — always inspect the per-TN results.
 3. Voice config — update the number's voice configuration: \`trunk_id\` (which trunk receives inbound calls), \`voice_destination\` / \`voice_failover_destination\`, \`voice_routing_type\`, E911 (\`e911_enabled\` + \`e911_address_id\`), and CNAM (\`cnam_enabled\` + \`cnam_display_name\`). To point many held numbers at one trunk, use the bulk-route tool (up to 200 TNs → one trunk).
 4. SMS config — update the number's SMS configuration: inbound webhook URL + secret, fallback URL, MMS toggle. Note: SMS config alone does NOT make the number sendable — it must also be attached to an approved 10DLC campaign (Workflow 4).
 5. Housekeeping: update friendly_name/description metadata; release returns a number to inventory (rejected with \`POI_LOCKED\` if the TN is a POI fallback ANI).
@@ -266,7 +268,7 @@ The MCP tools wrap these HTTP endpoints. Use this table when calling the WARP AP
 | Trunks | GET | \`/v1/trunks/{trunk_id}/throttle-state\` | Caps + live counters |
 | Numbers | GET | \`/v1/numbers\` \`/v1/numbers/search\` | Owned inventory; upstream search |
 | Numbers | GET,PATCH | \`/v1/numbers/{tn}\` | Detail; metadata update |
-| Numbers | POST | \`/v1/numbers/{tn}/assign\` \`/{tn}/release\` | Procure; return to inventory |
+| Numbers | POST | \`/v1/numbers/{tn}/assign\` \`/{tn}/release\` | Procure (Idempotency-Key); return to inventory |
 | Numbers | POST | \`/v1/numbers/bulk-assign\` \`/v1/numbers/bulk-route\` | ≤200 TNs; bulk-assign needs UUID Idempotency-Key |
 | Numbers | PATCH,DELETE | \`/v1/numbers/{tn}/voice\` \`/{tn}/sms\` | Set / clear usage config |
 | Numbers | GET,PUT,DELETE | \`/v1/numbers/{tn}/port-out-pin\` | Bare response (no envelope) |
@@ -348,7 +350,7 @@ The MCP tools wrap these HTTP endpoints. Use this table when calling the WARP AP
 8. **Don't lose one-time secrets** — SIP credential passwords (create and rotate) are returned exactly once. Relay them immediately; afterwards only rotation produces a new one.
 9. **Don't treat bare responses as envelope failures** — port-out PIN status, campaign number attach/detach, and streamed bodies have no \`success\`/\`data\` wrapper by design.
 10. **Don't treat prepaid_balance=0 as "out of money"** on a POSTPAID account — check \`bill_get_balance\` for credit limit and the suspension flag instead.
-11. **Don't skip the Idempotency-Key on bulk number assignment** — it is required (UUID) and doubles as the procurement request ID; and always check per-TN results, since batch-level 200 does not mean every TN succeeded.
+11. **Retry a number order with its original Idempotency-Key, never a new one** — bulk assignment requires a UUID key (it doubles as the procurement request ID) and \`num_order\` returns the key it used; a same-key retry returns what was already bought instead of buying again. Always check per-TN results, since batch-level 200 does not mean every TN succeeded.
 12. **Don't submit a port with missing/stale LOAs** — the 409's \`error.details.groups\` tells you exactly which SPID groups are uncovered; generate or upload the LOA per group, then submit.
 13. **Don't retry validation errors unchanged, and don't rewrite requests on upstream errors** — \`VALIDATION_ERROR\`/\`INVALID_PAYLOAD\` mean fix the payload; \`TNIQ_ERROR\`/\`GATEWAY_UNAVAILABLE\` mean the upstream hiccuped — retry as-is or report.
 14. **Don't assume counters: \`counters_available: false\`** in utilization/throttle-state means live counters are unreadable — the nulls are "unknown", not zero.

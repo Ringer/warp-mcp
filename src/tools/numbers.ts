@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { WarpClient } from "../client.js";
@@ -205,9 +206,16 @@ export function registerNumberTools(
     {
       title: "Order (assign) a number",
       description:
-        "Procure a telephone number from upstream inventory and assign it to your account. THIS COSTS MONEY — ordering a number incurs purchase and recurring charges, so confirm the TN with the user first. Find candidates with num_search; after ordering, configure it with num_update_voice / num_update_sms. For up to 200 numbers at once use num_bulk_order. Errors: TN_ALREADY_ASSIGNED, TN_UNAVAILABLE, TNIQ_UPSTREAM_ERROR.",
+        "Procure a telephone number from upstream inventory and assign it to your account. THIS COSTS MONEY — ordering a number incurs purchase and recurring charges, so confirm the TN with the user first. Every call sends an Idempotency-Key (a UUID) that identifies this purchase: pass idempotency_key to choose it, otherwise the tool generates one and returns it in the result. To retry the SAME order (after an interrupted request, a timeout, IDEMPOTENCY_IN_PROGRESS or a 500), call again with that same idempotency_key: a number already bought under that key is returned without being bought again. A call with a different key, or none, is a new order. Find candidates with num_search; after ordering, configure it with num_update_voice / num_update_sms. For up to 200 numbers at once use num_bulk_order. Errors: TN_ALREADY_OWNED (409: the number is already on your account, bought under another request; nothing was bought again), TN_ALREADY_ASSIGNED (409: the number is held elsewhere, not on your account), TN_UNAVAILABLE, PROVIDER_UPSTREAM_ERROR, IDEMPOTENCY_IN_PROGRESS (409: the same Idempotency-Key is still running; retry shortly with the same key), INTERNAL_ERROR (500: the number was not assigned, or was bought but could not be confirmed on the account and may still be held upstream; a resend with the same Idempotency-Key is safe and never buys it twice; you are only billed for numbers on your account).",
       inputSchema: {
         tn,
+        idempotency_key: z
+          .string()
+          .refine(isValidUuid, "Must be a UUID")
+          .optional()
+          .describe(
+            "UUID sent as the Idempotency-Key header; it identifies this purchase. Omit on a first attempt (one is generated and returned in the result); to retry the same order, pass the key the earlier attempt returned so the number is never bought twice"
+          ),
         friendly_name: z
           .string()
           .optional()
@@ -219,13 +227,22 @@ export function registerNumberTools(
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    async ({ tn: tnValue, friendly_name, description }) =>
-      formatResponse(
-        await client.post(`/v1/numbers/${tnValue}/assign`, {
-          friendly_name,
-          description,
-        })
-      )
+    async ({ tn: tnValue, idempotency_key, friendly_name, description }) => {
+      const key = idempotency_key ?? randomUUID();
+      const result = formatResponse(
+        await client.post(
+          `/v1/numbers/${tnValue}/assign`,
+          { friendly_name, description },
+          undefined,
+          { headers: { "Idempotency-Key": key } }
+        )
+      );
+      result.content.push({
+        type: "text",
+        text: `Idempotency-Key for this order: ${key}. To retry this same order (after a timeout, an interrupted request, IDEMPOTENCY_IN_PROGRESS or a 500 INTERNAL_ERROR), call num_order again with idempotency_key "${key}": a number already bought under this key is returned without being bought again. A different key is a new order.`,
+      });
+      return result;
+    }
   );
 
   server.registerTool(
@@ -233,7 +250,7 @@ export function registerNumberTools(
     {
       title: "Bulk order (assign) numbers",
       description:
-        "Procure and assign up to 200 telephone numbers in one idempotent batch. THIS COSTS MONEY — each number incurs purchase and recurring charges, so confirm the list with the user first. Requires a UUID idempotency key (reused as procurement_request_id); reuse the same key to safely retry. Per-TN failures do not abort the batch. Find candidates with num_search; for a single number use num_order; to route many held numbers to a trunk use num_bulk_route. Errors: INVALID_REQUEST, MISSING_IDEMPOTENCY_KEY, INVALID_IDEMPOTENCY_KEY, TRUNK_UNOWNED (whole-request 403 on default_trunk_id).",
+        "Procure and assign up to 200 telephone numbers in one idempotent batch. THIS COSTS MONEY — each number incurs purchase and recurring charges, so confirm the list with the user first. Requires a UUID idempotency key (sent as the Idempotency-Key header and reused as procurement_request_id). After an interrupted request (a dropped connection or a gateway timeout), resend the same body with the same key: numbers already bought under that key are reported ok without being bought again. A different key is a new batch. Per-TN failures do not abort the batch — always read each result's status and error. Per-number error values: already_owned (already on your account, bought under another request; not bought again), already_reserved (held elsewhere, not on your account), unconfirmed (bought, but WARP could not confirm it on your account; it was kept, not given back, so check your numbers with num_list before ordering it again), mirror_write_failed (bought but could not be recorded, and was given back), not_returned (bought, could not be recorded, and giving it back failed too: it is not on your account but may still be held for you upstream; support reconciles it, and you are only billed for numbers on your account). Find candidates with num_search; for a single number use num_order; to route many held numbers to a trunk use num_bulk_route. Errors: INVALID_REQUEST, MISSING_IDEMPOTENCY_KEY, INVALID_IDEMPOTENCY_KEY, TRUNK_UNOWNED (whole-request 403 on default_trunk_id), TRUNK_CLASS_MISMATCH (whole-request 409: a number would be routed to a trunk whose number classes exclude it; nothing is procured), IDEMPOTENCY_IN_PROGRESS (409: the same Idempotency-Key is still running; retry shortly with the same key and the finished result replays).",
       inputSchema: {
         idempotency_key: z
           .string()

@@ -283,6 +283,114 @@ describe("warp-mcp server", () => {
     expect(content[0].text).toContain("EXPORT_TIMEOUT");
   });
 
+  const UUID_RE =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  it("num_order generates an Idempotency-Key and returns it for retry", async () => {
+    fetchMock.mockImplementation(async () =>
+      jsonResponse({ success: true, data: { tn: "3035551234" } })
+    );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "num_order",
+      arguments: { tn: "3035551234" },
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(new URL(String(url)).pathname).toBe("/v1/numbers/3035551234/assign");
+    const key = init.headers["Idempotency-Key"];
+    expect(key).toMatch(UUID_RE);
+
+    const content = result.content as Array<{ type: string; text: string }>;
+    expect(JSON.parse(content[0].text)).toEqual({
+      success: true,
+      data: { tn: "3035551234" },
+    });
+    expect(content.map((c) => c.text).join("\n")).toContain(key);
+
+    // A fresh call without a key is a new order with a new key.
+    await client.callTool({
+      name: "num_order",
+      arguments: { tn: "3035551234" },
+    });
+    expect(fetchMock.mock.calls[1][1].headers["Idempotency-Key"]).toMatch(
+      UUID_RE
+    );
+    expect(fetchMock.mock.calls[1][1].headers["Idempotency-Key"]).not.toBe(key);
+  });
+
+  it("num_order sends a caller-supplied Idempotency-Key, also on a 500", async () => {
+    const key = "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    fetchMock.mockResolvedValue(
+      jsonResponse(
+        {
+          success: false,
+          error: { code: "INTERNAL_ERROR", message: "could not be confirmed" },
+        },
+        500
+      )
+    );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "num_order",
+      arguments: { tn: "3035551234", idempotency_key: key },
+    });
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][1].headers["Idempotency-Key"]).toBe(key);
+    expect(result.isError).toBe(true);
+    const content = result.content as Array<{ type: string; text: string }>;
+    const text = content.map((c) => c.text).join("\n");
+    expect(text).toContain("INTERNAL_ERROR");
+    expect(text).toContain(key);
+  });
+
+  it("num_order rejects a non-UUID idempotency_key without calling the API", async () => {
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "num_order",
+      arguments: { tn: "3035551234", idempotency_key: "retry-1" },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("names the purchase outcome codes in the num_order / num_bulk_order descriptions", async () => {
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+    const { tools } = await client.listTools();
+
+    const order = tools.find((t) => t.name === "num_order")?.description ?? "";
+    for (const code of [
+      "TN_ALREADY_OWNED",
+      "TN_ALREADY_ASSIGNED",
+      "IDEMPOTENCY_IN_PROGRESS",
+      "INTERNAL_ERROR",
+      "THIS COSTS MONEY",
+    ]) {
+      expect(order).toContain(code);
+    }
+
+    const bulk =
+      tools.find((t) => t.name === "num_bulk_order")?.description ?? "";
+    for (const code of [
+      "already_owned",
+      "already_reserved",
+      "unconfirmed",
+      "mirror_write_failed",
+      "not_returned",
+      "IDEMPOTENCY_IN_PROGRESS",
+      "THIS COSTS MONEY",
+    ]) {
+      expect(bulk).toContain(code);
+    }
+  });
+
   it("reports missing API key via warp_status without calling the API", async () => {
     const client = await connectedClient(
       new WarpClient({ ...TEST_CONFIG, apiToken: null })
