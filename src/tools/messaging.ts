@@ -673,13 +673,14 @@ export function registerMessagingTools(
     {
       title: "Attach numbers to campaign",
       description:
-        "Attach telephone numbers you own to one of your 10DLC campaigns. This is STEP 3 of the 10DLC flow (msg_create_brand → msg_create_campaign → assign numbers) and is required before msg_send will accept a number as `from`. Returns per-TN assigned/failed lists (failure reasons: not_found, not_owned, lookup_error, write_error); the response is NOT wrapped in the standard envelope. Errors: INVALID_PAYLOAD (400), NOT_FOUND (404, campaign not owned), TNIQ_ERROR (502).",
+        "Attach telephone numbers you own to one of your 10DLC campaigns (10DLC step 3; required before msg_send accepts a number as `from`). WARP records a number only when the messaging registry accepts it. Returns 200 with per-number outcomes, NOT the standard envelope: `assigned`, `statuses` (pending until carrier setup completes, then active, or failed; an already active number stays active), `moved` (moved from another campaign; `moved_from` only when that campaign is yours, else `moved_from_other_account`), `failed` (each with `reason`, `message`, `retryable`). Attach a failed number again only when its `retryable` flag (msg_list_numbers) is true. Failure reasons: not_found, not_owned, lookup_error, write_error, assigned_to_other_campaign, ownership_disputed, number_sync_error, campaign_unavailable_for_number, campaign_cnp_mismatch, number_not_ready, upstream_refused, upstream_busy, upstream_unavailable. Errors: INVALID_PAYLOAD (400), NOT_FOUND (404, campaign not owned), TNIQ_ERROR (502).",
       inputSchema: {
         id: campaignId,
         phone_numbers: z
           .array(z.string())
+          .min(1)
           .describe(
-            'Telephone numbers to attach, NANP format, e.g. ["13039813633"]'
+            'Telephone numbers to attach (at least one), NANP format, e.g. ["13039813633"]'
           ),
       },
       annotations: WRITE_ANNOTATIONS,
@@ -699,13 +700,14 @@ export function registerMessagingTools(
     {
       title: "Detach numbers from campaign",
       description:
-        "Detach telephone numbers from one of your 10DLC campaigns — those numbers can no longer send SMS until re-attached to an approved campaign. Returns per-TN removed/failed lists (failure reasons: not_found, not_owned, lookup_error, write_error); the response is NOT wrapped in the standard envelope. Errors: INVALID_PAYLOAD (400), NOT_FOUND (404, campaign not owned), TNIQ_ERROR (502).",
+        "Detach telephone numbers from one of your 10DLC campaigns. WARP clears the local association for each owned number that names this campaign, so the number stops sending, even when the messaging registry is busy or does not confirm the removal; those numbers are reported in `failed` as upstream_busy or upstream_unavailable (retryable), and trying again finishes the removal at the registry. Returns 200 with `removed` and `failed` lists (NOT wrapped in the standard envelope). Each `failed` entry carries `reason`, a human-readable `message` and `retryable`. Failure reasons: not_found, not_owned, lookup_error, write_error, not_on_campaign, upstream_busy, upstream_unavailable. Errors: INVALID_PAYLOAD (400), NOT_FOUND (404, campaign not owned), TNIQ_ERROR (502).",
       inputSchema: {
         id: campaignId,
         phone_numbers: z
           .array(z.string())
+          .min(1)
           .describe(
-            'Telephone numbers to detach, NANP format, e.g. ["13039813633"]'
+            'Telephone numbers to detach (at least one), NANP format, e.g. ["13039813633"]'
           ),
       },
       annotations: DESTRUCTIVE_ANNOTATIONS,

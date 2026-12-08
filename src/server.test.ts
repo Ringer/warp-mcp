@@ -269,6 +269,56 @@ describe("warp-mcp server", () => {
     }
   });
 
+  it("msg_assign_numbers / msg_remove_numbers name the spec's per-number outcomes", async () => {
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+    const { tools } = await client.listTools();
+    const assign =
+      tools.find((t) => t.name === "msg_assign_numbers")?.description ?? "";
+    for (const word of [
+      "statuses",
+      "moved_from_other_account",
+      "retryable",
+      "not_found",
+      "not_owned",
+      "lookup_error",
+      "write_error",
+      "assigned_to_other_campaign",
+      "ownership_disputed",
+      "number_sync_error",
+      "campaign_unavailable_for_number",
+      "campaign_cnp_mismatch",
+      "number_not_ready",
+      "upstream_refused",
+      "upstream_busy",
+      "upstream_unavailable",
+      "INVALID_PAYLOAD",
+      "TNIQ_ERROR",
+    ]) {
+      expect(assign).toContain(word);
+    }
+    const remove =
+      tools.find((t) => t.name === "msg_remove_numbers")?.description ?? "";
+    for (const word of [
+      "removed",
+      "retryable",
+      "not_on_campaign",
+      "upstream_busy",
+      "upstream_unavailable",
+      "write_error",
+      "TNIQ_ERROR",
+    ]) {
+      expect(remove).toContain(word);
+    }
+
+    // phone_numbers has minItems 1 in the spec.
+    const result = await client.callTool({
+      name: "msg_assign_numbers",
+      arguments: { id: "CABC123", phone_numbers: [] },
+    });
+    expect(result.isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("num_search describes the toll-free search contract", async () => {
     const client = await connectedClient(new WarpClient(TEST_CONFIG));
     const { tools } = await client.listTools();
