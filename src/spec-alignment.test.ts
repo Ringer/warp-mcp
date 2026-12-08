@@ -421,4 +421,31 @@ describe("tools match the customer spec", () => {
     const content = result.content as Array<{ text: string }>;
     expect(content[0].text).toContain("GATEWAY_UNAVAILABLE");
   });
+  // -------------------------------------------------------------------
+  // CDR analytics
+  // -------------------------------------------------------------------
+
+  it("drops cdr_get_dashboard_stats, whose route is not in the customer spec", async () => {
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name)).not.toContain("cdr_get_dashboard_stats");
+  });
+
+  it("cdr_get_details names CDR_QUERY_TOO_BROAD and sends the spec's filters", async () => {
+    expect(await description("cdr_get_details")).toContain("CDR_QUERY_TOO_BROAD");
+    const sent = await call("cdr_get_details", {
+      start_date: "2026-12-01",
+      end_date: "2026-12-07",
+      ani: "303555",
+      direction: "inbound",
+      limit: 25,
+    });
+    expect(sent.path).toBe("/v1/cdr/details");
+    expect(sent.query).toEqual({
+      start_date: "2026-12-01",
+      end_date: "2026-12-07",
+      ani: "303555",
+      direction: "inbound",
+      limit: "25",
+    });
+  });
 });
