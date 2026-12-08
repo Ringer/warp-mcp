@@ -493,6 +493,8 @@ describe("warp-mcp server", () => {
       { cnam_display_name: "" },
       { default_trunk_id: "trunk-1" },
       { tns: [] },
+      { routing_type: "forward", forward_to_number: "sip:desk@pbx.example.com" },
+      { routing_type: "forward", forward_to_number: "123456" },
     ]) {
       const result = await client.callTool({
         name: "num_bulk_order",
@@ -512,10 +514,24 @@ describe("warp-mcp server", () => {
       "TN_ALREADY_OWNED",
       "TN_ALREADY_ASSIGNED",
       "IDEMPOTENCY_IN_PROGRESS",
+      "IDEMPOTENCY_MISMATCH",
       "INTERNAL_ERROR",
       "THIS COSTS MONEY",
     ]) {
       expect(order).toContain(code);
+    }
+
+    const release =
+      tools.find((t) => t.name === "num_release")?.description ?? "";
+    for (const code of [
+      "TN_NOT_OWNED",
+      "POI_LOCKED",
+      "PROVIDER_UPSTREAM_ERROR",
+      "IDEMPOTENCY_IN_PROGRESS",
+      "IDEMPOTENCY_MISMATCH",
+      "IRREVERSIBLE",
+    ]) {
+      expect(release).toContain(code);
     }
 
     const bulk =
@@ -527,10 +543,84 @@ describe("warp-mcp server", () => {
       "mirror_write_failed",
       "not_returned",
       "IDEMPOTENCY_IN_PROGRESS",
+      "IDEMPOTENCY_MISMATCH",
       "THIS COSTS MONEY",
     ]) {
       expect(bulk).toContain(code);
     }
+  });
+
+  it("num_release sends an Idempotency-Key and returns it", async () => {
+    fetchMock.mockImplementation(async () =>
+      jsonResponse({ success: true, data: { tn: "3035551234" } })
+    );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "num_release",
+      arguments: { tn: "3035551234", reason: "no longer needed" },
+    });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(new URL(String(url)).pathname).toBe(
+      "/v1/numbers/3035551234/release"
+    );
+    expect(JSON.parse(init.body)).toEqual({ reason: "no longer needed" });
+    const key = init.headers["Idempotency-Key"];
+    expect(key).toMatch(UUID_RE);
+    const text = (result.content as Array<{ text: string }>)
+      .map((c) => c.text)
+      .join("\n");
+    expect(text).toContain(key);
+
+    const supplied = "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    await client.callTool({
+      name: "num_release",
+      arguments: { tn: "3035551234", idempotency_key: supplied },
+    });
+    expect(fetchMock.mock.calls[1][1].headers["Idempotency-Key"]).toBe(
+      supplied
+    );
+
+    const bad = await client.callTool({
+      name: "num_release",
+      arguments: { tn: "3035551234", idempotency_key: "retry-1" },
+    });
+    expect(bad.isError).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("num_update_voice sends forward routing and refuses a SIP URI", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ success: true, data: {} }));
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    await client.callTool({
+      name: "num_update_voice",
+      arguments: {
+        tn: "3035551234",
+        voice_routing_type: "forward",
+        forward_to_number: "+13035550100",
+        forward_preserve_ani: false,
+      },
+    });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(new URL(String(url)).pathname).toBe("/v1/numbers/3035551234/voice");
+    expect(init.method).toBe("PATCH");
+    expect(JSON.parse(init.body)).toEqual({
+      voice_routing_type: "forward",
+      forward_to_number: "+13035550100",
+      forward_preserve_ani: false,
+    });
+
+    const sip = await client.callTool({
+      name: "num_update_voice",
+      arguments: {
+        tn: "3035551234",
+        voice_routing_type: "forward",
+        forward_to_number: "sip:desk@pbx.example.com",
+      },
+    });
+    expect(sip.isError).toBe(true);
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("never glosses unconfirmed or not_returned as not bought or returned", async () => {

@@ -22,6 +22,11 @@ const tn = z
     'Telephone number, 10 digits (e.g. "3035551234") or 11 digits with leading 1'
   );
 
+// Forward destination: WARP accepts only a phone number of 7 to 15 digits
+// with an optional leading "+", after trimming surrounding whitespace; a SIP
+// URI is refused with 400 INVALID_REQUEST.
+const isForwardPhone = (v: string): boolean => /^\+?[0-9]{7,15}$/.test(v.trim());
+
 export function registerNumberTools(
   server: McpServer,
   client: WarpClient
@@ -206,7 +211,7 @@ export function registerNumberTools(
     {
       title: "Order (assign) a number",
       description:
-        "Buy one telephone number from upstream inventory and assign it to your account. THIS COSTS MONEY — purchase and recurring charges, so confirm the TN with the user first. TNIQ numbers only: a num_search candidate whose provider is INTELIQUENT must be bought with num_bulk_order (provider_by_tn). Every call sends an Idempotency-Key (see idempotency_key) and the result returns it. If the outcome is unknown (timeout, interrupted request, IDEMPOTENCY_IN_PROGRESS, 500), retry with the same tn, arguments and key: the number is never bought twice. Errors: TN_ALREADY_OWNED (409: already on your account; not bought again), TN_ALREADY_ASSIGNED (409: held elsewhere, not on your account), TN_UNAVAILABLE, PROVIDER_UPSTREAM_ERROR, IDEMPOTENCY_IN_PROGRESS (409: the same key is still running), INTERNAL_ERROR (500: not assigned, or bought but not confirmed on your account; a same-key resend is safe; you are only billed for numbers on your account). Then configure it with num_update_voice.",
+        "Buy one telephone number and assign it to your account. THIS COSTS MONEY — purchase and recurring charges, so confirm the TN with the user first. TNIQ numbers only: buy a num_search candidate whose provider is INTELIQUENT with num_bulk_order. Every call sends an Idempotency-Key (see idempotency_key) and the result returns it. If the outcome is unknown (timeout, interrupted request, IDEMPOTENCY_IN_PROGRESS, 500), retry with the same tn, arguments and key: the number is never bought twice. Errors: TN_ALREADY_OWNED (409: already on your account; not bought again), TN_ALREADY_ASSIGNED (409: held elsewhere, not on your account), TN_UNAVAILABLE, PROVIDER_UPSTREAM_ERROR, IDEMPOTENCY_IN_PROGRESS (409: the same key is still running), IDEMPOTENCY_MISMATCH (409: the key already completed a different request within 24 hours; nothing was done), INTERNAL_ERROR (500: not assigned, or bought but not confirmed on your account; a same-key resend is safe; you are only billed for numbers on your account).",
       inputSchema: {
         tn,
         idempotency_key: z
@@ -250,7 +255,7 @@ export function registerNumberTools(
     {
       title: "Bulk order (assign) numbers",
       description:
-        "Buy and assign up to 200 telephone numbers in one idempotent batch. THIS COSTS MONEY — each number incurs purchase and recurring charges, so confirm the list with the user first. After an interrupted request, resend the same body with the same idempotency_key: numbers already bought under it are reported ok, not bought again. Per-TN failures do not abort the batch; read each result's status and error. Per-number errors include already_owned (on your account; not bought again), already_reserved (held elsewhere), unconfirmed (bought, not confirmed on your account, kept: check num_list before ordering it again), mirror_write_failed (bought, not recorded, given back), not_returned (bought, not recorded, giving it back failed: not on your account, may still be held upstream; support reconciles it). Whole-request errors: INVALID_REQUEST, MISSING_IDEMPOTENCY_KEY, INVALID_IDEMPOTENCY_KEY, TRUNK_UNOWNED (403), TRUNK_CLASS_MISMATCH (409; nothing bought), IDEMPOTENCY_IN_PROGRESS (409).",
+        "Buy and assign up to 200 numbers in one batch. THIS COSTS MONEY — purchase and recurring charges per number, so confirm the list with the user first. After an interrupted request, resend the same body and idempotency_key: numbers already bought under it are reported ok, not bought again. Per-TN failures do not abort the batch: read each result. Per-number errors include already_owned (on your account; not bought again), already_reserved (held elsewhere), unconfirmed (bought, not confirmed on your account, kept: check num_list before reordering), mirror_write_failed (bought, not recorded, given back), not_returned (bought, not recorded, giving it back failed: not on your account, may still be held upstream; support reconciles it). Whole-request errors: INVALID_REQUEST, MISSING_IDEMPOTENCY_KEY, INVALID_IDEMPOTENCY_KEY, TRUNK_UNOWNED (403), TRUNK_CLASS_MISMATCH (409; nothing bought), IDEMPOTENCY_IN_PROGRESS (409), IDEMPOTENCY_MISMATCH (409: key already used with a different body; nothing bought).",
       inputSchema: {
         idempotency_key: z
           .string()
@@ -335,9 +340,10 @@ export function registerNumberTools(
           ),
         forward_to_number: z
           .string()
+          .refine(isForwardPhone, "Must be a phone number of 7 to 15 digits, optional leading +")
           .optional()
           .describe(
-            'The destination for routing_type forward, where it is required, and is ignored otherwise. After surrounding whitespace is trimmed it must be at most 255 characters and be either 7 to 15 digits with an optional leading "+" (for example +13035550100; the country code is not checked) or "sip:" followed by at least one non-space character (for example sip:frontdesk@pbx.example.com). Anything else fails the whole request with 400 INVALID_REQUEST before any number is bought'
+            'The phone number calls are forwarded to when routing_type is forward, where it is required; ignored otherwise. After surrounding whitespace is trimmed it must be a phone number of 7 to 15 digits with an optional leading "+" (for example +13035550100; the country code is not checked). Anything else, a SIP URI included, fails the whole request with 400 INVALID_REQUEST before any number is bought'
           ),
         forward_preserve_ani: z
           .boolean()
@@ -388,9 +394,16 @@ export function registerNumberTools(
     {
       title: "Release a number",
       description:
-        "Release a telephone number you own back to inventory. IRREVERSIBLE from your account's perspective — the number leaves your inventory and may be picked up by others, so confirm with the user first. Errors: TN_NOT_OWNED, POI_LOCKED (number is a POI fallback ANI), PROVIDER_UPSTREAM_ERROR, ASSIGNMENT_BUSY (503 with Retry-After), PUBLICATION_UNRESOLVED (nonretryable 409).",
+        "Release a telephone number you own back to inventory. IRREVERSIBLE from your account's perspective — the number leaves your inventory and may be picked up by others, so confirm with the user first. Every call sends an Idempotency-Key (see idempotency_key) and the result returns it; a resend with the same tn, arguments and key within 24 hours of a successful release replays that response. Errors: TN_NOT_OWNED, POI_LOCKED (number is a POI fallback ANI), PROVIDER_UPSTREAM_ERROR, ASSIGNMENT_BUSY (503 with Retry-After), PUBLICATION_UNRESOLVED (nonretryable 409), IDEMPOTENCY_IN_PROGRESS (409: the same Idempotency-Key is still running; retry shortly), IDEMPOTENCY_MISMATCH (409: this Idempotency-Key already completed a different request in the last 24 hours, for another number or with a different body; nothing was done).",
       inputSchema: {
         tn,
+        idempotency_key: z
+          .string()
+          .refine(isValidUuid, "Must be a UUID")
+          .optional()
+          .describe(
+            "UUID sent as the Idempotency-Key header. Omit on a first attempt: one is generated and returned in the result. If the outcome is unknown, resend with the key the earlier attempt returned and the same tn and arguments: within 24 hours of a successful release it replays that response"
+          ),
         reason: z
           .string()
           .optional()
@@ -398,10 +411,22 @@ export function registerNumberTools(
       },
       annotations: DESTRUCTIVE_ANNOTATIONS,
     },
-    async ({ tn: tnValue, reason }) =>
-      formatResponse(
-        await client.post(`/v1/numbers/${tnValue}/release`, { reason })
-      )
+    async ({ tn: tnValue, idempotency_key, reason }) => {
+      const key = idempotency_key ?? randomUUID();
+      const result = formatResponse(
+        await client.post(
+          `/v1/numbers/${tnValue}/release`,
+          { reason },
+          undefined,
+          { headers: { "Idempotency-Key": key } }
+        )
+      );
+      result.content.push({
+        type: "text",
+        text: `Idempotency-Key for this release: ${key}. If this release's outcome is unknown (a timeout, an interrupted request or IDEMPOTENCY_IN_PROGRESS), call num_release again with the same tn and arguments and idempotency_key "${key}": within 24 hours of a successful release it replays that response. A different key is a new request.`,
+      });
+      return result;
+    }
   );
 
   server.registerTool(
@@ -409,7 +434,7 @@ export function registerNumberTools(
     {
       title: "Update voice configuration",
       description:
-        "Set or update the voice routing, E911, and CNAM configuration on a number you own. Use after ordering a number (num_order) to bring it into voice service, or to change routing later. To disable voice entirely use num_delete_voice_config; to route many numbers to one trunk use num_bulk_route. Errors: INVALID_REQUEST, TN_NOT_OWNED.",
+        "Set or update voice routing, E911, inbound CNAM dip (cnam_enabled), outbound CNARG listing (cnam_display_name: omit = unchanged, empty = clear), and forward routing (forward_to_number, forward_preserve_ani) on a number you own. Use after ordering a number (num_order) to bring it into voice service, or to change routing later. To disable voice entirely use num_delete_voice_config; to route many numbers to one trunk use num_bulk_route. ASSIGNMENT_BUSY returns 503 with Retry-After; PUBLICATION_UNRESOLVED returns a nonretryable 409. Moving the number to a trunk whose number classes exclude it returns 409 TRUNK_CLASS_MISMATCH (a toll-free number needs TOLLFREE; a geographic number needs INTERSTATE, INTRASTATE or LOCAL); details carry tn, trunk_name and missing_class. A trunk_id that is not one of your trunks returns 403 TRUNK_UNOWNED. Errors: INVALID_REQUEST, TN_NOT_OWNED, TRUNK_UNOWNED, TRUNK_CLASS_MISMATCH, CNAM_LISTING_NOT_AVAILABLE, TNIQ_ERROR, PROVIDER_UPSTREAM_ERROR.",
       inputSchema: {
         tn,
         trunk_id: z
@@ -420,7 +445,7 @@ export function registerNumberTools(
           .string()
           .optional()
           .describe(
-            'Routing type for inbound voice (e.g. "trunk" or a URI-based type per your account setup)'
+            'Routing type for inbound voice (e.g. "trunk", or "forward" with forward_to_number)'
           ),
         voice_destination: z
           .string()
@@ -441,11 +466,29 @@ export function registerNumberTools(
         cnam_enabled: z
           .boolean()
           .optional()
-          .describe("Enable or disable outbound CNAM (caller name) on this number"),
+          .describe("Turn the inbound caller-name (CNAM) dip on or off for calls to this number"),
         cnam_display_name: z
           .string()
           .optional()
-          .describe("CNAM display name shown to called parties (typically max 15 chars)"),
+          .describe(
+            "Outbound CNARG listing name for this number. Omit to leave it unchanged; an empty string clears it"
+          ),
+        forward_to_number: z
+          .string()
+          .refine(
+            (v) => v.trim() === "" || isForwardPhone(v),
+            "Must be a phone number of 7 to 15 digits, optional leading +"
+          )
+          .optional()
+          .describe(
+            'The phone number calls are forwarded to when voice_routing_type is forward. Switching to forward needs one in this request or already stored, else 400. After surrounding whitespace is trimmed it must be a phone number of 7 to 15 digits with an optional leading "+" (for example +13035550100; the country code is not checked); anything else, a SIP URI included, is 400 INVALID_REQUEST. A switch to forward that relies on a stored value that is not such a phone number is also 400 INVALID_REQUEST: send forward_to_number with it. Omitted or an empty string leaves the stored value unchanged: there is no way to clear it here; switch voice_routing_type away from forward instead'
+          ),
+        forward_preserve_ani: z
+          .boolean()
+          .optional()
+          .describe(
+            "For voice_routing_type forward: keeps the original caller's number on the forwarded call (true) or presents your number that was called instead (false). Omitted on a request that switches the number to forward from any other routing (or from none) sets true; omitted on a number that already forwards leaves its stored value unchanged"
+          ),
       },
       annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
     },
@@ -459,6 +502,8 @@ export function registerNumberTools(
       e911_address_id,
       cnam_enabled,
       cnam_display_name,
+      forward_to_number,
+      forward_preserve_ani,
     }) =>
       formatResponse(
         await client.patch(`/v1/numbers/${tnValue}/voice`, {
@@ -470,6 +515,8 @@ export function registerNumberTools(
           e911_address_id,
           cnam_enabled,
           cnam_display_name,
+          forward_to_number,
+          forward_preserve_ani,
         })
       )
   );
