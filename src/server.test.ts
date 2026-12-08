@@ -319,6 +319,29 @@ describe("warp-mcp server", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("msg_list_numbers describes the spec's status, failure and retry fields", async () => {
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+    const { tools } = await client.listTools();
+    const list =
+      tools.find((t) => t.name === "msg_list_numbers")?.description ?? "";
+    for (const word of [
+      "pending, active, failed, suspended, quarantined or rejected",
+      "setup_registry_failed",
+      "setup_carrier_failed",
+      "setup_registry_removed",
+      "setup_not_listed",
+      "setup_timeout",
+      "setup_failed",
+      "retryable",
+      "ready_at",
+      "number_type",
+      "requires_sinch_cnp",
+      "INTERNAL_ERROR",
+    ]) {
+      expect(list).toContain(word);
+    }
+  });
+
   it("num_search describes the toll-free search contract", async () => {
     const client = await connectedClient(new WarpClient(TEST_CONFIG));
     const { tools } = await client.listTools();

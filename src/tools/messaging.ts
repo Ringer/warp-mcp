@@ -727,7 +727,7 @@ export function registerMessagingTools(
     {
       title: "List messaging-enabled numbers",
       description:
-        "List every active DID you own joined to its messaging association: attached campaign/brand, messaging status, MMS enablement, and whether a per-TN inbound webhook is configured (has_webhook). Use to check which numbers are ready to send with msg_send or still need msg_assign_numbers. Errors: NO_ACTIVE_CUSTOMER/UNAUTHORIZED (401).",
+        "List every active number you own with its messaging association: campaign/brand, messaging status, MMS enablement, and has_webhook (per-TN inbound webhook set). messaging_status is one of pending, active, failed, suspended, quarantined or rejected (empty when no campaign is attached). A newly attached number is pending until carrier setup completes (then active) or fails; only active numbers can send. When setup fails the status is failed and failure_reason says why (setup_registry_failed, setup_carrier_failed, setup_registry_removed, setup_not_listed, setup_timeout, setup_failed); empty otherwise. retryable is true only when the number is failed and attaching it to the campaign again can succeed; when it is false, contact support instead. ready_at is when carrier setup was confirmed, or null. number_type is did or tfn; requires_sinch_cnp is true for a number that can be added only to a campaign whose CNP is Sinch. Errors: NO_ACTIVE_CUSTOMER, UNAUTHORIZED (401); INTERNAL_ERROR (500).",
       inputSchema: {},
       annotations: READ_ONLY_ANNOTATIONS,
     },
