@@ -23,18 +23,23 @@ Number purchases are safe to retry (Ringer/warp-mcp#9; tracks WARP teliax/ringer
   - `cnam_display_name` is the outbound listing name; an empty string clears it.
   - **Removed (breaking):** `voice_failover_destination`. The WARP API no longer accepts or returns it.
   - `voice_destination` now carries the spec's description: a SIP URI every call is sent to, used as written. Omitted leaves it unchanged; an empty string clears it.
-- **Per-number results are never cut.** `num_bulk_order`, `num_bulk_route`, `msg_assign_numbers` and `msg_remove_numbers` return every result entry; the old 50-item cut used to hide results 51 to 200 of a bulk order. The bulk tools also add a text block listing every failed number with its error, built from the raw response so it survives the 40,000-character text cap. Elsewhere, a list cut at 50 items now carries `_meta.omitted` and a message saying how many items were left out.
+- **Per-number outcomes are always complete.** `num_bulk_order`, `num_bulk_route`, `msg_assign_numbers` and `msg_remove_numbers`:
+  - No longer apply the 50-item cut, which used to hide results 51 to 200 of a bulk order. Their JSON block is now single-line instead of indented, so more entries fit, but it is still cut at 40,000 characters; a cut block ends with a `[truncated` note that points at the summary.
+  - Always add a second text block, a summary built from the full response that is never cut. For the bulk tools: total, succeeded and failed counts, every failed number with its error, every extras outcome (`campaign`, `cnam_dip`, `cnam_listing`, `voice_routing`) that is not `ok` or `queued` with its numbers, and `cnam_listing_operation_id`. For attach: assigned, moved and failed counts, statuses by count, moved numbers, and every failed number with its reason, `retryable` and message. For detach: removed and failed counts and every failed number the same way. When the JSON block was cut, the summary ends with "Full results truncated; the summary above is complete."
+  - An error result is unchanged: one block, no summary.
+  - Elsewhere, a list cut at 50 items now carries `_meta.omitted` and a message saying how many items were left out.
 - `num_bulk_route` description names the per-number `trunk_class_mismatch` failure from the spec.
 - `msg_assign_numbers` and `msg_remove_numbers` descriptions follow the spec:
   - Attach returns `assigned`, `statuses` (pending until carrier setup completes, then active, or failed), `moved` (`moved_from` / `moved_from_other_account`) and `failed`; each failure carries `reason`, `message` and `retryable`. A failed number is attached again only when its `retryable` flag is true.
   - Detach clears WARP's association even when the registry does not confirm, reporting `upstream_busy` / `upstream_unavailable` (retryable).
   - The full failure-reason lists are named: attach adds `assigned_to_other_campaign`, `ownership_disputed`, `number_sync_error`, `campaign_unavailable_for_number`, `campaign_cnp_mismatch`, `number_not_ready`, `upstream_refused`, `upstream_busy` and `upstream_unavailable`; detach adds `not_on_campaign`, `upstream_busy` and `upstream_unavailable`.
   - `phone_numbers` needs at least one number.
+- `msg_list_numbers` description follows the spec: the six `messaging_status` values, the six `setup_*` failure reasons, `retryable`, `ready_at`, `number_type`, `requires_sinch_cnp` and its errors. Its output still shows the first 50 numbers (it has no paging inputs).
 - `num_search` follows the spec's toll-free contract:
   - A pattern is matched position by position (`*`, keypad letters, e.g. `855***RING`) and replaces npa, nxx and last_4_prefix.
   - state, city, locality and rate center do not apply.
   - Registry results are a sample of at most 10 (`per_search_limit=10`, `page` has no effect).
-  - When the registry cannot be searched, the result is 503 `PROVIDER_UPSTREAM_ERROR`.
+  - When the registry cannot be searched, the result is the numbers Ringer holds if there are any, otherwise 503 `PROVIDER_UPSTREAM_ERROR`.
 - Every tool description stays within 1,024 characters (OpenAI Chat Completions rejects longer function descriptions); a test enforces it. The detail moved into parameter descriptions and the knowledge base.
 - In-server knowledge base (`warp-guide` prompt and server instructions) updated with the same outcomes, retry rule, bulk inputs and the `PROVIDER_UPSTREAM_ERROR` code.
 

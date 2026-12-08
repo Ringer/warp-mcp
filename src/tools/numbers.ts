@@ -2,11 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { WarpClient } from "../client.js";
-import {
-  formatResponse,
-  failedResultsSummary,
-  type ToolResult,
-} from "../utils/formatting.js";
+import { formatResponse, formatOutcomeList } from "../utils/formatting.js";
 import {
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
@@ -37,15 +33,6 @@ const NIL_UUID = "00000000-0000-0000-0000-000000000000";
 const isUsableKey = (v: string): boolean =>
   isValidUuid(v) && v.toLowerCase() !== NIL_UUID;
 const KEY_MESSAGE = "Must be a UUID other than the all-zero UUID";
-
-// Bulk-assign / bulk-route results are a per-number outcome list the caller
-// must act on: show every entry, and list every failure in its own block.
-function formatPerNumberResults(data: unknown): ToolResult {
-  const result = formatResponse(data, { maxItems: Infinity, compact: true });
-  const failures = failedResultsSummary(data);
-  if (failures) result.content.push({ type: "text", text: failures });
-  return result;
-}
 
 export function registerNumberTools(
   server: McpServer,
@@ -295,7 +282,7 @@ export function registerNumberTools(
     {
       title: "Bulk order (assign) numbers",
       description:
-        "Buy and assign up to 200 numbers in one batch. THIS COSTS MONEY — purchase and recurring charges per number, so confirm the list with the user first. After an interrupted request, resend the same body and idempotency_key: numbers already bought under it are reported ok, not bought again. Per-TN failures do not abort the batch: read each result. Per-number errors include already_owned (on your account; not bought again), already_reserved (held elsewhere), unconfirmed (bought, not confirmed on your account, kept: check num_list before reordering), mirror_write_failed (bought, not recorded, given back), not_returned (bought, not recorded, giving it back failed: not on your account, may still be held upstream; support reconciles it). Whole-request errors: INVALID_REQUEST, MISSING_IDEMPOTENCY_KEY, INVALID_IDEMPOTENCY_KEY, TRUNK_UNOWNED (403), TRUNK_CLASS_MISMATCH (409; nothing bought), IDEMPOTENCY_IN_PROGRESS (409), IDEMPOTENCY_MISMATCH (409: key already used with a different body; nothing bought).",
+        "Buy and assign up to 200 numbers. THIS COSTS MONEY (purchase and recurring charges per number): confirm the list with the user first. After an interruption, resend the same body and idempotency_key: numbers already bought under it report ok, not bought twice. Failures do not abort the batch; a summary block after the JSON lists counts, every failure and every non-ok extras outcome. Per-number errors include already_owned (on your account; not bought again), already_reserved (held elsewhere), unconfirmed (bought, not confirmed on your account, kept: check num_list before reordering), mirror_write_failed (bought, not recorded, given back), not_returned (bought, not recorded, giving it back failed: not on your account, may be held upstream; support reconciles it). Request errors: INVALID_REQUEST, MISSING_IDEMPOTENCY_KEY, INVALID_IDEMPOTENCY_KEY, TRUNK_UNOWNED (403), TRUNK_CLASS_MISMATCH (409; nothing bought), IDEMPOTENCY_IN_PROGRESS (409), IDEMPOTENCY_MISMATCH (409: key used with another body; nothing bought).",
       inputSchema: {
         idempotency_key: z
           .string()
@@ -395,10 +382,11 @@ export function registerNumberTools(
       annotations: WRITE_ANNOTATIONS,
     },
     async ({ idempotency_key, ...body }) =>
-      formatPerNumberResults(
+      formatOutcomeList(
         await client.post("/v1/numbers/bulk-assign", body, undefined, {
           headers: { "Idempotency-Key": idempotency_key },
-        })
+        }),
+        "bulk"
       )
   );
 
@@ -407,7 +395,7 @@ export function registerNumberTools(
     {
       title: "Bulk route numbers to a trunk",
       description:
-        "Assign up to 200 HELD numbers you already own to a single voice trunk-group in one request (idempotent at the SQL level). Use after num_bulk_order to bring purchased numbers into service, or to re-home existing numbers. A number the trunk's number classes exclude (toll-free without TOLLFREE; geographic without INTERSTATE, INTRASTATE or LOCAL) is not routed and fails with per-number error trunk_class_mismatch (TRUNK_CLASS_MISMATCH); the rest of the batch proceeds. Read each result: every failed number is also listed in a separate block. For per-number routing details use num_update_voice. Errors: INVALID_REQUEST, TRUNK_UNOWNED (whole-request 403).",
+        "Assign up to 200 HELD numbers you already own to a single voice trunk-group in one request (idempotent at the SQL level). Use after num_bulk_order to bring purchased numbers into service, or to re-home existing numbers. A number the trunk's number classes exclude (toll-free without TOLLFREE; geographic without INTERSTATE, INTRASTATE or LOCAL) is not routed and fails with per-number error trunk_class_mismatch (TRUNK_CLASS_MISMATCH); the rest of the batch proceeds. A summary block after the JSON gives the counts and every failed number. For per-number routing details use num_update_voice. Errors: INVALID_REQUEST, TRUNK_UNOWNED (whole-request 403).",
       inputSchema: {
         tns: z
           .array(
@@ -424,8 +412,9 @@ export function registerNumberTools(
       annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
     },
     async ({ tns, trunk_id }) =>
-      formatPerNumberResults(
-        await client.post("/v1/numbers/bulk-route", { tns, trunk_id })
+      formatOutcomeList(
+        await client.post("/v1/numbers/bulk-route", { tns, trunk_id }),
+        "bulk"
       )
   );
 

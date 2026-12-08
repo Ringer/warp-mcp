@@ -193,7 +193,196 @@ describe("warp-mcp server", () => {
     const failures = content.slice(1).map((c) => c.text).join("\n");
     expect(failures).toContain("3035550077: unconfirmed");
     expect(failures).toContain("3035550110: already_reserved");
-    expect(failures).toContain("2 of 120");
+    expect(failures).toContain("total 120, succeeded 118, failed 2");
+    expect(failures).toContain("Failed numbers (all 2):");
+    expect(failures).not.toContain("truncated");
+  });
+
+  it("num_bulk_order adds a summary block when nothing failed", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          results: [
+            { tn: "3035550000", status: "ok", extras: { voice_routing: "ok" } },
+          ],
+          total: 1,
+          succeeded: 1,
+          failed: 0,
+        },
+      })
+    );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "num_bulk_order",
+      arguments: {
+        idempotency_key: "0b9a8c7d-6e5f-4a3b-9c1d-2e3f4a5b6c7d",
+        tns: ["3035550000"],
+      },
+    });
+
+    const content = result.content as Array<{ type: string; text: string }>;
+    expect(content).toHaveLength(2);
+    expect(content[1].text).toContain("total 1, succeeded 1, failed 0");
+    expect(content[1].text).toContain("Failed numbers: none.");
+    expect(content[1].text).toContain(
+      "Extras outcomes that are not ok or queued: none."
+    );
+  });
+
+  it("num_bulk_order summarises a 200-number result past the text cap", async () => {
+    const campaignError =
+      "error: number_not_ready: the number is not ready for messaging yet; attach it again in a few minutes";
+    const results = Array.from({ length: 200 }, (_, i) => ({
+      tn: String(3035550000 + i),
+      status: "ok",
+      assignment_id: `11111111-2222-4333-8444-${String(i).padStart(12, "0")}`,
+      extras: {
+        campaign: campaignError,
+        cnam_dip: i < 10 ? "skipped_no_trunk" : "ok",
+        cnam_listing: "queued",
+        voice_routing: "ok",
+      },
+    }));
+    results[190] = {
+      tn: "3035550190",
+      status: "failed",
+      error: "not_returned",
+    } as never;
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        success: true,
+        // The API puts results first; the counts come last.
+        data: {
+          results,
+          cnam_listing_operation_id: "op-1",
+          total: 200,
+          succeeded: 199,
+          failed: 1,
+        },
+      })
+    );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "num_bulk_order",
+      arguments: {
+        idempotency_key: "0b9a8c7d-6e5f-4a3b-9c1d-2e3f4a5b6c7d",
+        tns: results.map((r) => r.tn),
+        campaign_id: "CABC123",
+      },
+    });
+
+    const content = result.content as Array<{ type: string; text: string }>;
+    expect(content[0].text).toContain("[truncated");
+    expect(content[0].text).toContain("summary in the next block is complete");
+    const summary = content[1].text;
+    expect(summary).toContain("total 200, succeeded 199, failed 1");
+    expect(summary).toContain("3035550190: not_returned");
+    expect(summary).toContain(`campaign = ${campaignError} (199)`);
+    expect(summary).toContain("cnam_dip = skipped_no_trunk (10)");
+    expect(summary).not.toContain("cnam_listing = queued");
+    expect(summary).toContain("cnam_listing_operation_id: op-1");
+    expect(summary).toContain(
+      "Full results truncated; the summary above is complete."
+    );
+  });
+
+  it("msg_assign_numbers summarises 1,100 results and lists every failure", async () => {
+    const assigned = Array.from({ length: 1100 }, (_, i) =>
+      String(13035550000 + i)
+    );
+    const statuses = Object.fromEntries(
+      assigned.map((tn, i) => [tn, i < 100 ? "active" : "pending"])
+    );
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        assigned,
+        statuses,
+        moved: [{ tn: assigned[5], moved_from_other_account: true }],
+        failed: [
+          {
+            tn: "13039999999",
+            reason: "campaign_cnp_mismatch",
+            message: "this number needs a campaign whose CNP is Sinch",
+            retryable: false,
+          },
+        ],
+      })
+    );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "msg_assign_numbers",
+      arguments: { id: "CABC123", phone_numbers: [...assigned, "13039999999"] },
+    });
+
+    const content = result.content as Array<{ type: string; text: string }>;
+    expect(content[0].text).toContain("[truncated");
+    const summary = content[1].text;
+    expect(summary).toContain("assigned 1100, moved 1, failed 1");
+    expect(summary).toContain("statuses: active 100, pending 1000");
+    expect(summary).toContain(
+      "13039999999: campaign_cnp_mismatch (not retryable): this number needs a campaign whose CNP is Sinch"
+    );
+    expect(summary).toContain(`${assigned[5]} (from another account)`);
+    expect(summary).toContain(
+      "Full results truncated; the summary above is complete."
+    );
+  });
+
+  it("msg_remove_numbers summarises a small result without a truncation note", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        removed: ["13035550000"],
+        failed: [
+          {
+            tn: "13035550001",
+            reason: "upstream_busy",
+            message: "the registry is busy",
+            retryable: true,
+          },
+        ],
+      })
+    );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "msg_remove_numbers",
+      arguments: { id: "CABC123", phone_numbers: ["13035550000", "13035550001"] },
+    });
+
+    const content = result.content as Array<{ type: string; text: string }>;
+    expect(JSON.parse(content[0].text).removed).toEqual(["13035550000"]);
+    expect(content[1].text).toContain("removed 1, failed 1");
+    expect(content[1].text).toContain(
+      "13035550001: upstream_busy (retryable): the registry is busy"
+    );
+    expect(content[1].text).not.toContain("truncated");
+  });
+
+  it("per-number tools return an API error as one block, with no summary", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(
+        {
+          success: false,
+          error: { code: "NOT_FOUND", message: "campaign not found" },
+        },
+        404
+      )
+    );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "msg_assign_numbers",
+      arguments: { id: "CABC123", phone_numbers: ["13035550000"] },
+    });
+
+    const content = result.content as Array<{ type: string; text: string }>;
+    expect(result.isError).toBe(true);
+    expect(content).toHaveLength(1);
+    expect(content[0].text).toContain("NOT_FOUND");
   });
 
   it("num_bulk_route keeps every per-number result", async () => {
@@ -216,9 +405,8 @@ describe("warp-mcp server", () => {
     });
     const content = result.content as Array<{ type: string; text: string }>;
     expect(JSON.parse(content[0].text).data.results).toHaveLength(150);
-    expect(content.map((c) => c.text).join("\n")).toContain(
-      "3035550140: trunk_class_mismatch"
-    );
+    expect(content[1].text).toContain("total 150, succeeded 149, failed 1");
+    expect(content[1].text).toContain("3035550140: trunk_class_mismatch");
   });
 
   it("refuses the all-zero UUID as an idempotency key", async () => {
