@@ -44,44 +44,241 @@ export function formatResponse(data: unknown): ToolResult {
     return { content: [{ type: "text", text: truncateText(data) }] };
   }
 
-  const truncated = truncateArrays(data);
-  const text = JSON.stringify(truncated, null, 2);
+  const text = JSON.stringify(truncateArrays(data, MAX_ITEMS), null, 2);
   return { content: [{ type: "text", text: truncateText(text) }] };
 }
 
-function truncateText(text: string): string {
+const DEFAULT_TRUNCATION_HINT =
+  "Narrow the date range or filters to reduce output.";
+
+function truncateText(text: string, hint = DEFAULT_TRUNCATION_HINT): string {
   if (text.length <= MAX_TEXT_CHARS) return text;
   return (
     text.slice(0, MAX_TEXT_CHARS) +
-    `\n\n[truncated — ${text.length.toLocaleString()} chars total, showing first ${MAX_TEXT_CHARS.toLocaleString()}. Narrow the date range or filters to reduce output.]`
+    `\n\n[truncated — ${text.length.toLocaleString()} chars total, showing first ${MAX_TEXT_CHARS.toLocaleString()}. ${hint}]`
   );
 }
 
-function truncateArrays(data: unknown): unknown {
+function truncateArrays(data: unknown, maxItems: number): unknown {
   if (Array.isArray(data)) {
-    if (data.length > MAX_ITEMS) {
+    if (data.length > maxItems) {
+      const omitted = data.length - maxItems;
       return {
         _meta: {
           total: data.length,
-          returned: MAX_ITEMS,
+          returned: maxItems,
+          omitted,
           has_more: true,
-          message: `Showing ${MAX_ITEMS} of ${data.length} items. Use limit/offset or page parameters to paginate.`,
+          message: `Showing the first ${maxItems} of ${data.length} items; ${omitted} omitted from this output. Narrow the request, or use the tool's paging inputs if it has any.`,
         },
-        items: data.slice(0, MAX_ITEMS).map(truncateArrays),
+        items: data.slice(0, maxItems).map((v) => truncateArrays(v, maxItems)),
       };
     }
-    return data.map(truncateArrays);
+    return data.map((v) => truncateArrays(v, maxItems));
   }
 
   if (typeof data === "object" && data !== null) {
     const result: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(data)) {
-      result[key] = truncateArrays(value);
+      result[key] = truncateArrays(value, maxItems);
     }
     return result;
   }
 
   return data;
+}
+
+// ---------------------------------------------------------------------------
+// Per-number outcome lists: a summary block built from the raw response.
+//
+// The JSON block of a per-number outcome list can still exceed the
+// 40,000-character text cap and be cut. The summary is built from the raw
+// response, is never cut, and always follows the JSON block, so the caller
+// can tell what happened to every number even when the JSON is cut.
+// ---------------------------------------------------------------------------
+
+export type OutcomeKind = "bulk" | "attach" | "detach";
+
+const SUMMARY_CUT_NOTE =
+  "Full results truncated; the summary above is complete.";
+const JSON_CUT_HINT: Record<OutcomeKind, string> = {
+  bulk: "The summary in the next block is complete: it gives the counts, every failed number and every extras outcome that is not ok or queued.",
+  attach:
+    "The summary in the next block is complete: it gives the counts, the statuses, every moved number and every failed number.",
+  detach:
+    "The summary in the next block is complete: it gives the counts and every failed number.",
+};
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const strList = (v: unknown): string[] =>
+  Array.isArray(v) ? v.map((x) => String(x)) : [];
+const objList = (v: unknown): Obj[] =>
+  Array.isArray(v) ? v.filter(isObj) : [];
+
+// Bulk-assign / bulk-route: { data: { results: [{ tn, status, error,
+// extras }], total, succeeded, failed, cnam_listing_operation_id } }.
+function bulkSummary(data: unknown): string[] | null {
+  const root = isObj(data) && isObj(data.data) ? data.data : data;
+  if (!isObj(root) || !Array.isArray(root.results)) return null;
+  const results = objList(root.results);
+  const failed = results.filter((r) => r.status === "failed");
+  const count = (key: string, fallback: number): number =>
+    typeof root[key] === "number" ? (root[key] as number) : fallback;
+  const lines = [
+    `Summary of every result (built from the full response, never shortened): total ${count("total", results.length)}, succeeded ${count("succeeded", results.length - failed.length)}, failed ${count("failed", failed.length)}.`,
+  ];
+  if (failed.length > 0) {
+    lines.push(`Failed numbers (all ${failed.length}):`);
+    for (const r of failed) {
+      lines.push(`${String(r.tn)}: ${r.error ? String(r.error) : "failed"}`);
+    }
+  } else {
+    lines.push("Failed numbers: none.");
+  }
+  // Extras outcomes other than ok/queued, grouped by key and value.
+  const groups = new Map<string, string[]>();
+  for (const r of results) {
+    if (!isObj(r.extras)) continue;
+    for (const [key, value] of Object.entries(r.extras)) {
+      const v = String(value);
+      if (v === "ok" || v === "queued") continue;
+      const label = `${key} = ${v}`;
+      const tns = groups.get(label) ?? [];
+      tns.push(String(r.tn));
+      groups.set(label, tns);
+    }
+  }
+  if (groups.size > 0) {
+    lines.push(
+      "Extras outcomes that are not ok or queued (outcome (count): numbers):"
+    );
+    for (const [label, tns] of groups) {
+      lines.push(`${label} (${tns.length}): ${tns.join(", ")}`);
+    }
+  } else {
+    lines.push("Extras outcomes that are not ok or queued: none.");
+  }
+  if (typeof root.cnam_listing_operation_id === "string") {
+    lines.push(`cnam_listing_operation_id: ${root.cnam_listing_operation_id}`);
+  }
+  return lines;
+}
+
+// Attach/detach failures grouped by reason, retryable flag and message, so
+// a mass failure is one line with its numbers rather than one line (and one
+// copy of the message) per number.
+function failedGroupLines(failed: Obj[]): string[] {
+  const groups = new Map<string, { head: string; message: string; tns: string[] }>();
+  for (const f of failed) {
+    const reason = f.reason ? String(f.reason) : "failed";
+    const retry =
+      f.retryable === true
+        ? "retryable"
+        : f.retryable === false
+          ? "not retryable"
+          : "retryable not stated";
+    const message = f.message ? String(f.message) : "";
+    const key = JSON.stringify([reason, retry, message]);
+    const group = groups.get(key) ?? {
+      head: `${reason}, ${retry}`,
+      message,
+      tns: [],
+    };
+    group.tns.push(String(f.tn));
+    groups.set(key, group);
+  }
+  return [...groups.values()].map(
+    (g) =>
+      `${g.head} (${g.tns.length}): ${g.tns.join(", ")}.${g.message ? ` Message: ${g.message}` : ""}`
+  );
+}
+
+function movedLine(m: Obj): string {
+  if (m.moved_from_other_account === true) {
+    return `${String(m.tn)} (from another account)`;
+  }
+  if (isObj(m.moved_from)) {
+    const from = m.moved_from;
+    const id = from.campaign_id ? String(from.campaign_id) : "unknown";
+    const extra = [from.description, from.usecase, from.status]
+      .filter((v) => typeof v === "string" && v !== "")
+      .join(", ");
+    return `${String(m.tn)} (from your campaign ${id}${extra ? `: ${extra}` : ""})`;
+  }
+  return String(m.tn);
+}
+
+// Campaign attach: { assigned, statuses, moved, failed } (no envelope).
+// Campaign detach: { removed, failed } (no envelope).
+function campaignSummary(data: unknown, kind: "attach" | "detach"): string[] | null {
+  if (!isObj(data)) return null;
+  const doneKey = kind === "attach" ? "assigned" : "removed";
+  if (!Array.isArray(data[doneKey]) && !Array.isArray(data.failed)) return null;
+  const done = strList(data[doneKey]);
+  const failed = objList(data.failed);
+  const lines: string[] = [];
+  if (kind === "attach") {
+    const moved = objList(data.moved);
+    lines.push(
+      `Summary of every result (built from the full response, never shortened): assigned ${done.length}, moved ${moved.length}, failed ${failed.length}.`
+    );
+    if (isObj(data.statuses)) {
+      const byStatus = new Map<string, number>();
+      for (const v of Object.values(data.statuses)) {
+        byStatus.set(String(v), (byStatus.get(String(v)) ?? 0) + 1);
+      }
+      const parts = [...byStatus.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([status, n]) => `${status} ${n}`);
+      if (parts.length > 0) lines.push(`statuses: ${parts.join(", ")}`);
+    }
+    if (moved.length > 0) {
+      lines.push(
+        `Moved from another campaign (all ${moved.length}): ${moved
+          .map(movedLine)
+          .join("; ")}`
+      );
+    }
+  } else {
+    lines.push(
+      `Summary of every result (built from the full response, never shortened): removed ${done.length}, failed ${failed.length}.`
+    );
+  }
+  if (failed.length > 0) {
+    lines.push(
+      `Failed numbers (all ${failed.length}), by reason (reason, retryable (count): numbers. Message):`
+    );
+    lines.push(...failedGroupLines(failed));
+  } else {
+    lines.push("Failed numbers: none.");
+  }
+  return lines;
+}
+
+// Formats a per-number outcome list: the JSON block (never cut at 50
+// items, single-line so more entries fit, still subject to the 40,000-
+// character text cap) followed by a summary
+// block built from the raw response that is never cut. When the JSON block
+// is cut, both blocks say so. Error responses are returned unchanged.
+export function formatOutcomeList(data: unknown, kind: OutcomeKind): ToolResult {
+  if (isErrorResponse(data) || typeof data === "string") {
+    return formatResponse(data);
+  }
+  const lines = kind === "bulk" ? bulkSummary(data) : campaignSummary(data, kind);
+  const text = JSON.stringify(truncateArrays(data, Infinity));
+  if (!lines) {
+    return { content: [{ type: "text", text: truncateText(text) }] };
+  }
+  const cut = text.length > MAX_TEXT_CHARS;
+  if (cut) lines.push(SUMMARY_CUT_NOTE);
+  return {
+    content: [
+      { type: "text", text: truncateText(text, JSON_CUT_HINT[kind]) },
+      { type: "text", text: lines.join("\n") },
+    ],
+  };
 }
 
 export function errorResult(message: string): ToolResult {

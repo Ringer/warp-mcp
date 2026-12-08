@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { WarpClient } from "../client.js";
-import { formatResponse } from "../utils/formatting.js";
+import { formatResponse, formatOutcomeList } from "../utils/formatting.js";
 import {
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
@@ -673,22 +673,24 @@ export function registerMessagingTools(
     {
       title: "Attach numbers to campaign",
       description:
-        "Attach telephone numbers you own to one of your 10DLC campaigns. This is STEP 3 of the 10DLC flow (msg_create_brand → msg_create_campaign → assign numbers) and is required before msg_send will accept a number as `from`. Returns per-TN assigned/failed lists (failure reasons: not_found, not_owned, lookup_error, write_error); the response is NOT wrapped in the standard envelope. Errors: INVALID_PAYLOAD (400), NOT_FOUND (404, campaign not owned), TNIQ_ERROR (502).",
+        "Attach telephone numbers you own to one of your 10DLC campaigns (required before msg_send can send from it). WARP records a number only when the messaging registry accepts it. Returns 200, NOT the standard envelope: `assigned`, `statuses` (pending until carrier setup completes, then active, or failed; an already active number stays active), `moved` (moved from another campaign; `moved_from` only when that campaign is yours, else `moved_from_other_account`), `failed` (each with `reason`, `message`, `retryable`; a summary after the JSON lists them by reason); a failed number is retried by attaching it again only when its `retryable` flag (msg_list_numbers) is true. Failure reasons: not_found, not_owned, lookup_error, write_error, assigned_to_other_campaign, ownership_disputed, number_sync_error, campaign_unavailable_for_number, campaign_cnp_mismatch, number_not_ready, upstream_refused, upstream_busy, upstream_unavailable. Errors: INVALID_PAYLOAD (400), NOT_FOUND (404, campaign not owned), TNIQ_ERROR (502).",
       inputSchema: {
         id: campaignId,
         phone_numbers: z
           .array(z.string())
+          .min(1)
           .describe(
-            'Telephone numbers to attach, NANP format, e.g. ["13039813633"]'
+            'Telephone numbers to attach (at least one), NANP format, e.g. ["13039813633"]'
           ),
       },
       annotations: WRITE_ANNOTATIONS,
     },
     async ({ id, phone_numbers }) =>
-      formatResponse(
+      formatOutcomeList(
         await client.post(`/v1/messaging/campaigns/${id}/numbers`, {
           phone_numbers,
-        })
+        }),
+        "attach"
       )
   );
 
@@ -697,22 +699,24 @@ export function registerMessagingTools(
     {
       title: "Detach numbers from campaign",
       description:
-        "Detach telephone numbers from one of your 10DLC campaigns — those numbers can no longer send SMS until re-attached to an approved campaign. Returns per-TN removed/failed lists (failure reasons: not_found, not_owned, lookup_error, write_error); the response is NOT wrapped in the standard envelope. Errors: INVALID_PAYLOAD (400), NOT_FOUND (404, campaign not owned), TNIQ_ERROR (502).",
+        "Detach telephone numbers from one of your 10DLC campaigns. WARP clears the local association for each owned number that names this campaign, so the number stops sending, even when the messaging registry is busy or does not confirm the removal; those numbers are reported in `failed` as upstream_busy or upstream_unavailable (retryable), and trying again finishes the removal at the registry. Returns 200 with `removed` and `failed` lists (NOT wrapped in the standard envelope). Each `failed` entry carries `reason`, a human-readable `message` and `retryable`. Failure reasons: not_found, not_owned, lookup_error, write_error, not_on_campaign, upstream_busy, upstream_unavailable. Errors: INVALID_PAYLOAD (400), NOT_FOUND (404, campaign not owned), TNIQ_ERROR (502).",
       inputSchema: {
         id: campaignId,
         phone_numbers: z
           .array(z.string())
+          .min(1)
           .describe(
-            'Telephone numbers to detach, NANP format, e.g. ["13039813633"]'
+            'Telephone numbers to detach (at least one), NANP format, e.g. ["13039813633"]'
           ),
       },
       annotations: DESTRUCTIVE_ANNOTATIONS,
     },
     async ({ id, phone_numbers }) =>
-      formatResponse(
+      formatOutcomeList(
         await client.delete(`/v1/messaging/campaigns/${id}/numbers`, undefined, {
           phone_numbers,
-        })
+        }),
+        "detach"
       )
   );
 
@@ -721,7 +725,7 @@ export function registerMessagingTools(
     {
       title: "List messaging-enabled numbers",
       description:
-        "List every active DID you own joined to its messaging association: attached campaign/brand, messaging status, MMS enablement, and whether a per-TN inbound webhook is configured (has_webhook). Use to check which numbers are ready to send with msg_send or still need msg_assign_numbers. Errors: NO_ACTIVE_CUSTOMER/UNAUTHORIZED (401).",
+        "List every active number you own with its messaging association: campaign/brand, messaging status, MMS enablement, and has_webhook (per-TN inbound webhook set). messaging_status is one of pending, active, failed, suspended, quarantined or rejected (empty when no campaign is attached). A newly attached number is pending until carrier setup completes (then active) or fails; only active numbers can send. When setup fails the status is failed and failure_reason says why (setup_registry_failed, setup_carrier_failed, setup_registry_removed, setup_not_listed, setup_timeout, setup_failed); empty otherwise. retryable is true only when the number is failed and attaching it to the campaign again can succeed; when it is false, contact support instead. ready_at is when carrier setup was confirmed, or null. number_type is did or tfn; requires_sinch_cnp is true for a number that can be added only to a campaign whose CNP is Sinch. Errors: NO_ACTIVE_CUSTOMER, UNAUTHORIZED (401); INTERNAL_ERROR (500).",
       inputSchema: {},
       annotations: READ_ONLY_ANNOTATIONS,
     },

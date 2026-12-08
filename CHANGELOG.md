@@ -1,5 +1,48 @@
 # Changelog
 
+## 1.2.0
+
+**Requires the WARP API release that ships teliax/ringer-warp#454, #455 and #456 (api-gateway `v0.0.0-fc08256`, live 2026-12-08)** (per-number bulk outcome codes, `TN_ALREADY_OWNED`, `IDEMPOTENCY_MISMATCH`, single-number replay by Idempotency-Key on assign and release, phone-number-only forwarding, and the voice destination clear and failover removal). Against an older api-gateway, a same-key `num_order` retry after a timeout answers 409 `TN_ALREADY_ASSIGNED` even when the number is on your account, and the bulk per-number codes below are not emitted.
+
+Number purchases are safe to retry (Ringer/warp-mcp#9; tracks WARP teliax/ringer-warp#454, #455, #456).
+
+- `num_order` now sends an `Idempotency-Key` header on every call. New optional `idempotency_key` input (UUID); when omitted the tool generates one per call. The key comes back as a second text block after the API response (the first block is unchanged), on success and on every error including timeouts and network failures. A client that joins all text blocks before parsing JSON must read the first block only. The all-zero UUID is refused, because WARP treats it as no key. The key identifies the purchase: when the outcome is unknown (an interrupted request, a timeout, `IDEMPOTENCY_IN_PROGRESS` or a 500), calling again with the same tn, arguments and key returns that number's record if it was bought under the key, and never buys it twice. A different key, or none, is a new order.
+- `num_order` description names the current outcomes: 409 `TN_ALREADY_OWNED` (already on your account, not bought again), 409 `TN_ALREADY_ASSIGNED` (held elsewhere, not on your account), `TN_UNAVAILABLE`, `PROVIDER_UPSTREAM_ERROR` (was `TNIQ_UPSTREAM_ERROR`), 409 `IDEMPOTENCY_IN_PROGRESS`, 409 `IDEMPOTENCY_MISMATCH` (the key already completed a different request in the last 24 hours; nothing was done), and 500 `INTERNAL_ERROR`, whose same-key resend is safe. It also says `num_order` buys TNIQ numbers only; an Inteliquent `num_search` candidate is bought with `num_bulk_order`.
+- `num_bulk_order` description names the per-number `error` values: `already_owned`, `already_reserved`, `unconfirmed` (bought but not confirmed on the account; kept, so check your numbers before ordering again), `mirror_write_failed` (bought, not recorded, given back) and `not_returned` (bought, not recorded, and giving it back failed; not on the account; support reconciles it). The list is not exhaustive. The description also names the whole-request `TRUNK_CLASS_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` and `IDEMPOTENCY_MISMATCH` errors and the same-key resend after an interrupted request. It already required an idempotency key; unchanged.
+- `num_bulk_order` input schema now matches WARP's customer spec for `POST /v1/numbers/bulk-assign`:
+  - **New optional inputs:** `provider_by_tn` (TN → `TNIQ` | `INTELIQUENT`, from each number's `num_search` provider), `cnam_enabled`, `cnam_display_name` (1–15 chars), `campaign_id`, `routing_type` (`trunk` | `forward` | `reject`), `forward_to_number` (a phone number of 7 to 15 digits with an optional leading `+`; a SIP URI is refused), `forward_preserve_ani` (defaults to true).
+  - **Changed shapes (breaking for callers of the old ones):** `per_tn_overrides` is TN → trunk-group UUID, not an object, and `tn_metadata` is TN → `{ locality, state }`, not batch-wide metadata. The old shapes never matched the API.
+  - **Rejected by the tool before calling the API:** an empty `tns`, a non-UUID `default_trunk_id` or `per_tn_overrides` value, an empty `cnam_display_name`, a `forward_to_number` that is not such a phone number, and the all-zero UUID as `idempotency_key`. The API refuses most of these too. It treats an empty `default_trunk_id` as absent and ignores `forward_to_number` unless `routing_type` is forward; the tool refuses both anyway.
+  - `routing_type` carries the spec's text: forward and reject do not use the trunk fields, and a trunk id that is not a UUID is still refused.
+- `num_release` now sends an `Idempotency-Key` the same way `num_order` does: new optional `idempotency_key` input (UUID, not all zeros), else one generated per call and returned as a second text block. A resend with the same key within 24 hours of a successful release replays that response. Its description follows the spec: `PROVIDER_UPSTREAM_ERROR` replaces `TNIQ_UPSTREAM_ERROR`, plus `ASSIGNMENT_BUSY` (503), `PUBLICATION_UNRESOLVED` (409), `IDEMPOTENCY_IN_PROGRESS` and `IDEMPOTENCY_MISMATCH` (409).
+- `num_update_voice` gains `forward_to_number` and `forward_preserve_ani`:
+  - `forward_to_number` must be a phone number of 7 to 15 digits with an optional leading `+`; a SIP URI is refused. Omitted or empty, it leaves the stored value unchanged.
+  - `forward_preserve_ani` omitted on a switch into forward sets true; a number that already forwards keeps its stored value.
+  - Its description now names the spec's errors: `TRUNK_CLASS_MISMATCH`, `TRUNK_UNOWNED`, `CNAM_LISTING_NOT_AVAILABLE`, `TNIQ_ERROR`, `PROVIDER_UPSTREAM_ERROR`, `ASSIGNMENT_BUSY`, `PUBLICATION_UNRESOLVED`.
+  - The `cnam_enabled` text is corrected: it is the inbound caller-name dip, not outbound CNAM.
+  - `cnam_display_name` is the outbound listing name; an empty string clears it.
+  - **Removed (breaking):** `voice_failover_destination`. The WARP API no longer accepts or returns it.
+  - `voice_destination` now carries the spec's description: a SIP URI every call is sent to, used as written. Omitted leaves it unchanged; an empty string clears it.
+- **Per-number outcomes are always complete.** `num_bulk_order`, `num_bulk_route`, `msg_assign_numbers` and `msg_remove_numbers`:
+  - No longer apply the 50-item cut, which used to hide results 51 to 200 of a bulk order. Their JSON block is now single-line instead of indented, so more entries fit, but it is still cut at 40,000 characters; a cut block ends with a `[truncated` note that points at the summary and says what that tool's summary contains.
+  - Always add a second text block, a summary built from the full response that is never cut. For the bulk tools: total, succeeded and failed counts, every failed number with its error, every extras outcome (`campaign`, `cnam_dip`, `cnam_listing`, `voice_routing`) that is not `ok` or `queued` with its numbers, and `cnam_listing_operation_id`. For attach: assigned, moved and failed counts, statuses by count, every moved number with the campaign it came from (`moved_from`) or "from another account", and every failed number grouped by reason, `retryable` and message (one line per group, listing its numbers, so a mass failure stays small). For detach: removed and failed counts and every failed number grouped the same way. When the JSON block was cut, the summary ends with "Full results truncated; the summary above is complete."
+  - An error result is unchanged: one block, no summary.
+  - Elsewhere, a list cut at 50 items now carries `_meta.omitted` and a message saying how many items were left out.
+- `num_bulk_route` description names the per-number `trunk_class_mismatch` failure from the spec.
+- `msg_assign_numbers` and `msg_remove_numbers` descriptions follow the spec:
+  - Attach returns `assigned`, `statuses` (pending until carrier setup completes, then active, or failed), `moved` (`moved_from` / `moved_from_other_account`) and `failed`; each failure carries `reason`, `message` and `retryable`. A failed number is attached again only when its `retryable` flag is true.
+  - Detach clears WARP's association even when the registry does not confirm, reporting `upstream_busy` / `upstream_unavailable` (retryable).
+  - The full failure-reason lists are named: attach adds `assigned_to_other_campaign`, `ownership_disputed`, `number_sync_error`, `campaign_unavailable_for_number`, `campaign_cnp_mismatch`, `number_not_ready`, `upstream_refused`, `upstream_busy` and `upstream_unavailable`; detach adds `not_on_campaign`, `upstream_busy` and `upstream_unavailable`.
+  - `phone_numbers` needs at least one number.
+- `msg_list_numbers` description follows the spec: the six `messaging_status` values, the six `setup_*` failure reasons, `retryable`, `ready_at`, `number_type`, `requires_sinch_cnp` and its errors. Its output still shows the first 50 numbers (it has no paging inputs).
+- `num_search` follows the spec's toll-free contract:
+  - A pattern is matched position by position (`*`, keypad letters, e.g. `855***RING`) and replaces npa, nxx and last_4_prefix.
+  - state, city, locality and rate center do not apply.
+  - Registry results are a sample of at most 10 (`per_search_limit=10`, `page` has no effect).
+  - When the registry cannot be searched, the result is the numbers Ringer holds if there are any, otherwise 503 `PROVIDER_UPSTREAM_ERROR`.
+- Every tool description stays within 1,024 characters (OpenAI Chat Completions rejects longer function descriptions); a test enforces it. The detail moved into parameter descriptions and the knowledge base.
+- In-server knowledge base (`warp-guide` prompt and server instructions) updated with the same outcomes, retry rule, bulk inputs and the `PROVIDER_UPSTREAM_ERROR` code.
+
 ## 1.1.0
 
 **Breaking — requires api-gateway at or past the WARP Stage-4 CDR cutover.** Both CDR changes track a breaking change in the WARP Customer API; against an older gateway `cdr_get_details` ignores the new paging inputs and `cdr_export_csv` cannot complete.
