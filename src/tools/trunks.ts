@@ -9,6 +9,7 @@ import {
   DESTRUCTIVE_ANNOTATIONS,
 } from "../annotations.js";
 import { isValidUuid } from "../utils/validation.js";
+import { localPagingShape, pageList, listPageInput } from "../utils/paging.js";
 
 const trunkId = z
   .string()
@@ -185,11 +186,11 @@ export function registerTrunkTools(
     {
       title: "List my trunks",
       description:
-        "List all of your trunk groups, each with its IP ACL entries. Use this first to find a trunk_id for the other trunk_* tools. Errors: UNAUTHORIZED, INTERNAL_ERROR.",
-      inputSchema: {},
+        "List all of your trunk groups, each with its IP ACL entries. Use this first to find a trunk_id for the other trunk_* tools. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: UNAUTHORIZED, INTERNAL_ERROR.",
+      inputSchema: { list_page: listPageInput, ...localPagingShape },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async () => formatResponse(await client.get("/v1/trunks"))
+    async ({ page, per_page, list_page }) => formatResponse(pageList(await client.get("/v1/trunks"), page, per_page), { listPage: list_page ?? 1 })
   );
 
   server.registerTool(
@@ -197,12 +198,12 @@ export function registerTrunkTools(
     {
       title: "Get a trunk",
       description:
-        "Get one trunk group you own, including its IP ACL entries. Use trunk_list first to find the trunk id. Errors: UNAUTHORIZED, INVALID_ID, NOT_FOUND.",
-      inputSchema: { trunk_id: trunkId },
+        "Get one trunk group you own, including its IP ACL entries. Use trunk_list first to find the trunk id. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: UNAUTHORIZED, INVALID_ID, NOT_FOUND.",
+      inputSchema: { list_page: listPageInput, trunk_id: trunkId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ trunk_id }) =>
-      formatResponse(await client.get(`/v1/trunks/${trunk_id}`))
+    async ({ trunk_id, list_page }) =>
+      formatResponse(await client.get(`/v1/trunks/${trunk_id}`), { listPage: list_page ?? 1 })
   );
 
   server.registerTool(
@@ -296,12 +297,12 @@ export function registerTrunkTools(
     {
       title: "List SIP credentials",
       description:
-        "List SIP Digest credentials for an owned trunk (no HA1, no password), each enriched with live registration_count and active_call_count. Use trunk_list first to find the trunk id. Errors: INVALID_ID, NO_ACTIVE_CUSTOMER, TRUNK_UNOWNED, INTERNAL_ERROR.",
-      inputSchema: { trunk_id: trunkId },
+        "List SIP Digest credentials for an owned trunk (no HA1, no password), each enriched with live registration_count and active_call_count. Use trunk_list first to find the trunk id. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: INVALID_ID, NO_ACTIVE_CUSTOMER, TRUNK_UNOWNED, INTERNAL_ERROR.",
+      inputSchema: { ...localPagingShape, trunk_id: trunkId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ trunk_id }) =>
-      formatResponse(await client.get(`/v1/trunks/${trunk_id}/credentials`))
+    async ({ trunk_id, page, per_page }) =>
+      formatResponse(pageList(await client.get(`/v1/trunks/${trunk_id}/credentials`), page, per_page))
   );
 
   server.registerTool(
@@ -402,15 +403,15 @@ export function registerTrunkTools(
     {
       title: "List a credential's live registrations",
       description:
-        "List the current Kamailio usrloc bindings (live SIP registrations) for a credential's AOR. Use to see which devices are registered, or to find a contact_id for trunk_revoke_registration. Errors: INVALID_ID, NO_ACTIVE_CUSTOMER, TRUNK_UNOWNED, NOT_FOUND, GATEWAY_UNAVAILABLE.",
-      inputSchema: { trunk_id: trunkId, cred_id: credId },
+        "List the current Kamailio usrloc bindings (live SIP registrations) for a credential's AOR. Use to see which devices are registered, or to find a contact_id for trunk_revoke_registration. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: INVALID_ID, NO_ACTIVE_CUSTOMER, TRUNK_UNOWNED, NOT_FOUND, GATEWAY_UNAVAILABLE.",
+      inputSchema: { ...localPagingShape, trunk_id: trunkId, cred_id: credId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ trunk_id, cred_id }) =>
+    async ({ trunk_id, cred_id, page, per_page }) =>
       formatResponse(
-        await client.get(
+        pageList(await client.get(
           `/v1/trunks/${trunk_id}/credentials/${cred_id}/registrations`
-        )
+        ), page, per_page)
       )
   );
 
@@ -574,12 +575,12 @@ export function registerTrunkTools(
     {
       title: "List trunk IP ACL entries",
       description:
-        "List all IP ACL entries for an owned trunk; each entry carries shared_with (your other trunks enabled on the same address). Use to audit which source IPs may send calls, or to find an ip_id for trunk_update_ip_acl / trunk_delete_ip_acl. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, INTERNAL_ERROR.",
-      inputSchema: { trunk_id: trunkId },
+        "List all IP ACL entries for an owned trunk; each entry carries shared_with (your other trunks enabled on the same address). Use to audit which source IPs may send calls, or to find an ip_id for trunk_update_ip_acl / trunk_delete_ip_acl. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, INTERNAL_ERROR.",
+      inputSchema: { ...localPagingShape, trunk_id: trunkId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ trunk_id }) =>
-      formatResponse(await client.get(`/v1/trunks/${trunk_id}/ips`))
+    async ({ trunk_id, page, per_page }) =>
+      formatResponse(pageList(await client.get(`/v1/trunks/${trunk_id}/ips`), page, per_page, "ips"))
   );
 
   server.registerTool(

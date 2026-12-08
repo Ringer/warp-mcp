@@ -9,6 +9,7 @@ import {
   DESTRUCTIVE_ANNOTATIONS,
 } from "../annotations.js";
 import { isValidUuid } from "../utils/validation.js";
+import { localPagingShape, pageList, listPageInput } from "../utils/paging.js";
 
 const page = z
   .number()
@@ -20,8 +21,10 @@ const page = z
 const perPage = z
   .number()
   .int()
+  .min(1)
+  .max(50)
   .optional()
-  .describe("Page size (default 20, max 100)");
+  .describe("Page size, 1-50 (default 20; the API allows 100, this tool shows 50)");
 
 const brandId = z
   .string()
@@ -161,32 +164,6 @@ const claimRequestId = z
 const SHARING_NOTE =
   "Each record carries `sharing` (`role` primary|claimant, `shared`, `holder_count`, `primary_company`; the primary also gets `holders`); records never carry `metadata`, and carry `customer_id` only when it is your own.";
 
-// GET /v1/messaging/numbers takes no paging parameters and returns every
-// number in data.items. The tool output shows at most 50 items of a list, so
-// the tool pages the full list itself; otherwise numbers past the 50th could
-// never be read. Any other shape (an error, an unexpected body) passes through.
-function pageLocally(res: unknown, page: number, perPage: number): unknown {
-  if (typeof res !== "object" || res === null) return res;
-  const env = res as { data?: { items?: unknown } };
-  const items = env.data?.items;
-  if (!Array.isArray(items)) return res;
-  const total = items.length;
-  const start = (page - 1) * perPage;
-  return {
-    ...env,
-    data: {
-      ...env.data,
-      items: items.slice(start, start + perPage),
-      pagination: {
-        page,
-        per_page: perPage,
-        total,
-        total_pages: Math.max(1, Math.ceil(total / perPage)),
-      },
-    },
-  };
-}
-
 export function registerMessagingTools(
   server: McpServer,
   client: WarpClient
@@ -200,7 +177,7 @@ export function registerMessagingTools(
     {
       title: "List messages",
       description:
-        "List your SMS/MMS messages (inbound and outbound), most recent first, optionally filtered by direction or delivery status. Paged: page (default 1) and per_page (default 20, max 100); data.pagination carries the totals. For one message use msg_get; for counts use msg_get_stats. Errors: NO_ACTIVE_CUSTOMER, UNAUTHORIZED (401); INTERNAL_ERROR (500).",
+        "List your SMS/MMS messages (inbound and outbound), most recent first, optionally filtered by direction or delivery status. Paged: page (default 1) and per_page (default 20, up to 50); data.pagination carries the totals. For one message use msg_get; for counts use msg_get_stats. Errors: NO_ACTIVE_CUSTOMER, UNAUTHORIZED (401); INTERNAL_ERROR (500).",
       inputSchema: {
         page,
         per_page: perPage,
@@ -295,11 +272,11 @@ export function registerMessagingTools(
     {
       title: "Get message statistics",
       description:
-        "Get aggregate message counts for your account: totals (total, inbound, outbound, delivered, failed) plus a per-campaign breakdown (by_campaign). Use for a quick health check of messaging volume and delivery. Errors: NO_ACTIVE_CUSTOMER, UNAUTHORIZED (401); INTERNAL_ERROR (500).",
-      inputSchema: {},
+        "Get aggregate message counts for your account: totals (total, inbound, outbound, delivered, failed) plus a per-campaign breakdown (by_campaign). Use for a quick health check of messaging volume and delivery. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: NO_ACTIVE_CUSTOMER, UNAUTHORIZED (401); INTERNAL_ERROR (500).",
+      inputSchema: { list_page: listPageInput },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async () => formatResponse(await client.get("/v1/messages/stats"))
+    async ({ list_page }) => formatResponse(await client.get("/v1/messages/stats"), { listPage: list_page ?? 1 })
   );
 
   // ---------------------------------------------------------------------
@@ -310,7 +287,7 @@ export function registerMessagingTools(
     "msg_list_brands",
     {
       title: "List 10DLC brands",
-      description: `List the 10DLC brands your account holds or shares (snake_case TCR brand objects in data.items, paged: page default 1, per_page default 20, max 100). A brand is step 1 of the 10DLC flow (brand, then campaign, then numbers); use this to find an existing brand before creating campaigns. ${SHARING_NOTE} Errors: TNIQ_ERROR (502).`,
+      description: `List the 10DLC brands your account holds or shares (snake_case TCR brand objects in data.items, paged: page default 1, per_page default 20, up to 50). A brand is step 1 of the 10DLC flow (brand, then campaign, then numbers); use this to find an existing brand before creating campaigns. ${SHARING_NOTE} Errors: TNIQ_ERROR (502).`,
       inputSchema: { page, per_page: perPage },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -422,13 +399,13 @@ export function registerMessagingTools(
     {
       title: "List requests to share a brand",
       description:
-        "List the requests other WARP accounts made to share one of your brands: every open request and the last 20 decided ones, newest first. Each row: id, object_type, tcr_id, state (pending, granted, denied, revoked, left), requesting_company, requested_by_email (null when made with an API key), created_at, decided_at. Only the account that holds the brand sees them. Answer one with msg_grant_claim_request or msg_deny_claim_request. Errors: NOT_FOUND (404); TNIQ_ERROR (502); INTERNAL_ERROR (500).",
-      inputSchema: { id: brandId },
+        "List the requests other WARP accounts made to share one of your brands: every open request and the last 20 decided ones, newest first. Each row: id, object_type, tcr_id, state (pending, granted, denied, revoked, left), requesting_company, requested_by_email (null when made with an API key), created_at, decided_at. Only the account that holds the brand sees them. Answer one with msg_grant_claim_request or msg_deny_claim_request. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: NOT_FOUND (404); TNIQ_ERROR (502); INTERNAL_ERROR (500).",
+      inputSchema: { ...localPagingShape, id: brandId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ id }) =>
+    async ({ id, page, per_page }) =>
       formatResponse(
-        await client.get(`/v1/messaging/brands/${id}/access-requests`)
+        pageList(await client.get(`/v1/messaging/brands/${id}/access-requests`), page, per_page)
       )
   );
 
@@ -453,7 +430,7 @@ export function registerMessagingTools(
     "msg_list_campaigns",
     {
       title: "List 10DLC campaigns",
-      description: `List the 10DLC campaigns your account holds or shares (snake_case TCR campaign objects in data.items, paged: page default 1, per_page default 20, max 100), optionally filtered by parent brand. A number must be attached to an approved campaign (msg_assign_numbers) before msg_send will send from it. ${SHARING_NOTE}`,
+      description: `List the 10DLC campaigns your account holds or shares (snake_case TCR campaign objects in data.items, paged: page default 1, per_page default 20, up to 50), optionally filtered by parent brand. A number must be attached to an approved campaign (msg_assign_numbers) before msg_send will send from it. ${SHARING_NOTE}`,
       inputSchema: {
         page,
         per_page: perPage,
@@ -643,13 +620,13 @@ export function registerMessagingTools(
     {
       title: "List requests to share a campaign",
       description:
-        "List the requests other WARP accounts made to share one of your campaigns: every open request and the last 20 decided ones, newest first. Each row: id, object_type, tcr_id, state (pending, granted, denied, revoked, left), requesting_company, requested_by_email (null when made with an API key), created_at, decided_at. Only the account that holds the campaign sees them. Answer one with msg_grant_claim_request or msg_deny_claim_request. Errors: NOT_FOUND (404); TNIQ_ERROR (502); INTERNAL_ERROR (500).",
-      inputSchema: { id: campaignId },
+        "List the requests other WARP accounts made to share one of your campaigns: every open request and the last 20 decided ones, newest first. Each row: id, object_type, tcr_id, state (pending, granted, denied, revoked, left), requesting_company, requested_by_email (null when made with an API key), created_at, decided_at. Only the account that holds the campaign sees them. Answer one with msg_grant_claim_request or msg_deny_claim_request. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: NOT_FOUND (404); TNIQ_ERROR (502); INTERNAL_ERROR (500).",
+      inputSchema: { ...localPagingShape, id: campaignId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ id }) =>
+    async ({ id, page, per_page }) =>
       formatResponse(
-        await client.get(`/v1/messaging/campaigns/${id}/access-requests`)
+        pageList(await client.get(`/v1/messaging/campaigns/${id}/access-requests`), page, per_page)
       )
   );
 
@@ -677,8 +654,9 @@ export function registerMessagingTools(
     {
       title: "List my requests to share records",
       description:
-        "List the requests your account made to share a 10DLC brand or campaign another WARP account holds (made by msg_link_brand / msg_link_campaign), newest first. Each row names the record by its TCR ID only: id, object_type (brand or campaign), tcr_id, state, created_at, decided_at. Errors: INVALID_PARAM (400); NO_ACTIVE_CUSTOMER (400); INTERNAL_ERROR (500).",
+        "List the requests your account made to share a 10DLC brand or campaign another WARP account holds (made by msg_link_brand / msg_link_campaign), newest first. Each row names the record by its TCR ID only: id, object_type (brand or campaign), tcr_id, state, created_at, decided_at. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: INVALID_PARAM (400); NO_ACTIVE_CUSTOMER (400); INTERNAL_ERROR (500).",
       inputSchema: {
+        ...localPagingShape,
         state: z
           .string()
           .optional()
@@ -688,9 +666,9 @@ export function registerMessagingTools(
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ state }) =>
+    async ({ state, page, per_page }) =>
       formatResponse(
-        await client.get("/v1/messaging/claim-requests", { state })
+        pageList(await client.get("/v1/messaging/claim-requests", { state }), page, per_page)
       )
   );
 
@@ -709,7 +687,7 @@ export function registerMessagingTools(
             "Also grant the requester's open request for the campaign's brand, when your account holds the brand"
           ),
       },
-      annotations: WRITE_ANNOTATIONS,
+      annotations: DESTRUCTIVE_ANNOTATIONS,
     },
     async ({ id, include_brand }) =>
       formatResponse(
@@ -743,7 +721,7 @@ export function registerMessagingTools(
     {
       title: "List campaign numbers",
       description:
-        "List the numbers attached to one of your 10DLC campaigns; only numbers you own are listed. Each item is one number on the campaign: phone_number (E.164); assigned_at, when the number was added to the campaign (null when not recorded); messaging_status, failure_reason and retryable, with the same values and meaning as on the messaging numbers list (a number added to a campaign is pending until carrier setup completes, then active; only active numbers can send); and ready_at, when carrier setup was confirmed (null until then). messaging_status is unknown when no attach of the number to this campaign is recorded. Attach a failed number again (msg_assign_numbers) only when retryable is true. data.pagination carries page, per_page, total and total_pages; up to 50 per page. For every number on the account use msg_list_numbers. Errors: NOT_FOUND (404); INTERNAL_ERROR (500); TNIQ_ERROR (502).",
+        "List the numbers attached to one of your 10DLC campaigns; only numbers you own are listed. Each item: phone_number (E.164); assigned_at, when the number was added to the campaign; messaging_status, failure_reason and retryable as on msg_list_numbers (pending until carrier setup completes, then active; only active numbers can send), or messaging_status unknown when no attach of the number to this campaign is recorded; ready_at, when carrier setup was confirmed (null until then). assigned_at and ready_at are RFC 3339 or null; WARP began recording them on 25 November 2026. assigned_at is null for numbers attached before then; for a number active before then ready_at may be null, or the later date WARP first confirmed it. is_active is always true (every listed number is on the campaign) and is kept for older clients: read messaging_status for whether it can send. Paged: page, per_page up to 50; data.pagination has total and total_pages. Errors: NOT_FOUND (404); INTERNAL_ERROR (500); TNIQ_ERROR (502).",
       inputSchema: {
         id: campaignId,
         page,
@@ -843,7 +821,7 @@ export function registerMessagingTools(
     },
     async ({ page, per_page }) =>
       formatResponse(
-        pageLocally(await client.get("/v1/messaging/numbers"), page ?? 1, per_page ?? 50)
+        pageList(await client.get("/v1/messaging/numbers"), page, per_page, "items")
       )
   );
 

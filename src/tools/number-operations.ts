@@ -9,6 +9,7 @@ import {
   DESTRUCTIVE_ANNOTATIONS,
 } from "../annotations.js";
 import { isValidUuid } from "../utils/validation.js";
+import { listPageInput } from "../utils/paging.js";
 
 // /v1/number-operations: previewed bulk changes and single-field inline edits
 // to numbers you own, run by a durable worker. The request bodies are the
@@ -154,7 +155,7 @@ export function registerNumberOperationTools(
     {
       title: "Number operation capabilities",
       description:
-        "Check what number operations can do right now: available (changes can run), all_matching_enabled and max_matching (the largest all_matching or list selection), and release (bulk release can be submitted). Answers even when changes are switched off. Call before num_op_preview. Errors: NO_ACTIVE_CUSTOMER (403).",
+        "Check what number operations can do right now: available (changes can run), all_matching_enabled and max_matching (the largest all_matching or list selection), and release (bulk release can be submitted). Answers even when changes are switched off. Call before num_op_preview. Errors: NO_ACTIVE_CUSTOMER, FORBIDDEN (403).",
       inputSchema: {},
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -167,8 +168,9 @@ export function registerNumberOperationTools(
     {
       title: "List recent number operations",
       description:
-        "List your recent number operations, newest first, each with state (preview, queued, running, completed), action, total, eligible, per-state counts, expires_at and completed_at. Page with cursor: pass next_cursor back until it is null. Up to 50 per page. Errors: INVALID_PAGE, INVALID_CURSOR (400); NO_ACTIVE_CUSTOMER (403).",
+        "List your recent number operations, newest first, each with state (preview, queued, running, completed), action, total, eligible, per-state counts, expires_at and completed_at. Page with cursor: pass next_cursor back until it is null. Up to 50 per page. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: INVALID_PAGE, INVALID_CURSOR (400); NO_ACTIVE_CUSTOMER, FORBIDDEN (403); INTERNAL_ERROR (500).",
       inputSchema: {
+        list_page: listPageInput,
         cursor: z
           .string()
           .optional()
@@ -183,8 +185,10 @@ export function registerNumberOperationTools(
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async (args) =>
-      formatResponse(await client.get("/v1/number-operations", args))
+    async ({ list_page, ...query }) =>
+      formatResponse(await client.get("/v1/number-operations", query), {
+        listPage: list_page ?? 1,
+      })
   );
 
   server.registerTool(
@@ -192,7 +196,7 @@ export function registerNumberOperationTools(
     {
       title: "Preview a bulk number change",
       description:
-        "Step 1 of a bulk change to numbers you own: set or clear the published caller name, turn caller-name lookup on or off, route to a trunk, or release. Nothing changes yet: the answer is an operation in state preview with total, eligible and per-state counts (skipped numbers carry a reason, see num_op_list_items), list_summary for a list selection (matched, duplicates, not_on_account, invalid) and expires_at. Show the user the counts, then call num_op_submit before expires_at. Errors: INVALID_PAYLOAD, INVALID_ACTION, INVALID_SELECTION, EMPTY_SELECTION, INVALID_FILTERS, SELECTION_TOO_LARGE, INVALID_ACTOR, TRUNK_UNAVAILABLE, ASSIGNMENT_UNAVAILABLE (400); NO_ACTIVE_CUSTOMER (403); REQUEST_TOO_LARGE (413); PREVIEW_BUSY (429, another preview is being built; retry shortly); PREVIEW_UNAVAILABLE (503, also when releasing is not available), PREVIEW_TIMEOUT, GATEWAY_UNAVAILABLE (503).",
+        "Step 1 of a bulk change to numbers you own: set or clear the published caller name, turn caller-name lookup on or off, route to a trunk, or release. Nothing changes yet: the answer is an operation in state preview with total, eligible and per-state counts (skipped numbers carry a reason, see num_op_list_items), list_summary for a list selection (matched, duplicates, not_on_account, invalid) and expires_at. Show the user the counts, then call num_op_submit before expires_at. Errors: INVALID_PAYLOAD, INVALID_ACTION, INVALID_SELECTION, EMPTY_SELECTION, INVALID_FILTERS, SELECTION_TOO_LARGE, INVALID_ACTOR, TRUNK_UNAVAILABLE, ASSIGNMENT_UNAVAILABLE (400); NO_ACTIVE_CUSTOMER, FORBIDDEN (403); REQUEST_TOO_LARGE (413); PREVIEW_BUSY (429, another preview is being built; retry shortly); PREVIEW_UNAVAILABLE (503, also when releasing is not available), PREVIEW_TIMEOUT, GATEWAY_UNAVAILABLE (503); INTERNAL_ERROR (500).",
       inputSchema: { selection, action: bulkAction },
       annotations: WRITE_ANNOTATIONS,
     },
@@ -205,7 +209,7 @@ export function registerNumberOperationTools(
     {
       title: "Submit a previewed number change",
       description:
-        "Step 2: run a previewed operation on its eligible numbers. A RELEASE IS IRREVERSIBLE (released numbers leave the account and may not be recoverable) and needs confirm_count equal to the preview's eligible count: confirm that number with the user first. Answers 202 with the operation queued; the work runs in the background (a release about one number per second). Follow it with num_op_get, then num_op_list_items or num_op_get_results_csv. Errors: INVALID_ID, INVALID_PAYLOAD, INVALID_IDEMPOTENCY_KEY, INVALID_ACTION, NO_ELIGIBLE_ITEMS, CONFIRM_COUNT_REQUIRED (a release without confirm_count), CONFIRM_COUNT_MISMATCH (details.eligible is the preview's count) (400); STEP_UP_REQUIRED (403, a portal session without recent 2FA; API keys pass); OPERATION_UNAVAILABLE (404); IDEMPOTENCY_CONFLICT (409); PREVIEW_EXPIRED (410, preview again); REQUEST_TOO_LARGE (413); GATEWAY_UNAVAILABLE (503).",
+        "Step 2: run a previewed operation on its eligible numbers. A RELEASE IS IRREVERSIBLE (released numbers leave the account and may not be recoverable) and needs confirm_count equal to the preview's eligible count: confirm that number with the user first. Answers 202 with the operation queued; the work runs in the background (a release about one number per second). Follow it with num_op_get, then num_op_list_items or num_op_get_results_csv. Errors: INVALID_ID, INVALID_PAYLOAD, INVALID_IDEMPOTENCY_KEY, INVALID_ACTION, NO_ELIGIBLE_ITEMS, CONFIRM_COUNT_REQUIRED (a release without confirm_count), CONFIRM_COUNT_MISMATCH (details.eligible is the preview's count) (400); NO_ACTIVE_CUSTOMER, FORBIDDEN, STEP_UP_REQUIRED (403, a portal session without recent 2FA; API keys pass); OPERATION_UNAVAILABLE (404); IDEMPOTENCY_CONFLICT (409); PREVIEW_EXPIRED (410, preview again); REQUEST_TOO_LARGE (413); GATEWAY_UNAVAILABLE (503); INTERNAL_ERROR (500).",
       inputSchema: {
         operation_id: operationId,
         confirm_count: z
@@ -240,13 +244,14 @@ export function registerNumberOperationTools(
     {
       title: "Get a number operation",
       description:
-        "Get one number operation: state (preview, queued, running, completed), action, total, eligible, counts per item state (queued, running, succeeded, unchanged, skipped, failed, needs_review), expires_at, completed_at, details_expired (per-number results are kept 90 days) and list_summary. Poll it after num_op_submit or num_op_edit until state is completed. Errors: INVALID_ID (400); NO_ACTIVE_CUSTOMER (403); OPERATION_UNAVAILABLE (404).",
-      inputSchema: { operation_id: operationId },
+        "Get one number operation: state (preview, queued, running, completed), action, total, eligible, counts per item state (queued, running, succeeded, unchanged, skipped, failed, needs_review), expires_at, completed_at, details_expired (per-number results are kept 90 days) and list_summary. Poll it after num_op_submit or num_op_edit until state is completed. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: INVALID_ID (400); NO_ACTIVE_CUSTOMER, FORBIDDEN (403); OPERATION_UNAVAILABLE (404); INTERNAL_ERROR (500).",
+      inputSchema: { list_page: listPageInput, operation_id: operationId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ operation_id }) =>
+    async ({ operation_id, list_page }) =>
       formatResponse(
-        await client.get(`/v1/number-operations/${operation_id}`)
+        await client.get(`/v1/number-operations/${operation_id}`),
+        { listPage: list_page ?? 1 }
       )
   );
 
@@ -255,7 +260,7 @@ export function registerNumberOperationTools(
     {
       title: "List a number operation's numbers",
       description:
-        "List the numbers in an operation with each one's state, reason_code (assignment_unavailable, field_changed, unsupported_number_type, trunk_required, trunk_unavailable, publication_rejected, outcome_unknown, service_unavailable, trunk_class_mismatch, poi_locked) and retryable. Filter by state; page with cursor until next_cursor is null. Up to 50 per page. Errors: INVALID_ID, INVALID_PAGE, INVALID_CURSOR, INVALID_STATE (400); NO_ACTIVE_CUSTOMER (403); OPERATION_UNAVAILABLE (404); RESULTS_EXPIRED (410, per-number results expired; num_op_get still has the summary).",
+        "List the numbers in an operation with each one's state, reason_code (assignment_unavailable, field_changed, unsupported_number_type, trunk_required, trunk_unavailable, publication_rejected, outcome_unknown, service_unavailable, trunk_class_mismatch, poi_locked) and retryable. Filter by state; page with cursor until next_cursor is null. Up to 50 per page. Errors: INVALID_ID, INVALID_PAGE, INVALID_CURSOR, INVALID_STATE (400); NO_ACTIVE_CUSTOMER, FORBIDDEN (403); OPERATION_UNAVAILABLE (404); RESULTS_EXPIRED (410, per-number results expired; num_op_get still has the summary); INTERNAL_ERROR (500).",
       inputSchema: {
         operation_id: operationId,
         state: z
@@ -295,7 +300,7 @@ export function registerNumberOperationTools(
     {
       title: "Get a number operation's results CSV",
       description:
-        "Get an operation's results as CSV text (columns TN, Assignment ID, Action, Result, Reason), one row per number; a list selection also gets a row for each entry that matched nothing (Result not_on_account or invalid, empty Assignment ID). Long results are cut at about 40,000 characters: use num_op_list_items to read them in pages. Errors: INVALID_ID (400); NO_ACTIVE_CUSTOMER (403); OPERATION_UNAVAILABLE (404); RESULTS_EXPIRED (410); RATE_LIMITED (429, CSV capacity busy); GATEWAY_UNAVAILABLE (503).",
+        "Get an operation's results as CSV text (columns TN, Assignment ID, Action, Result, Reason), one row per number; a list selection also gets a row for each entry that matched nothing (Result not_on_account or invalid, empty Assignment ID). Long results are cut at about 40,000 characters: use num_op_list_items to read them in pages. Errors: INVALID_ID (400); NO_ACTIVE_CUSTOMER, FORBIDDEN (403); OPERATION_UNAVAILABLE (404); RESULTS_EXPIRED (410); RATE_LIMITED (429, CSV capacity busy); GATEWAY_UNAVAILABLE (503); INTERNAL_ERROR (500).",
       inputSchema: { operation_id: operationId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -310,7 +315,7 @@ export function registerNumberOperationTools(
     {
       title: "Preview a retry of failed numbers",
       description:
-        "Build a new preview from an operation's numbers that failed and may be retried, with the same action. Answers 201 with the new operation in state preview: check its counts, then num_op_submit it. Errors: INVALID_ID, INVALID_PAYLOAD, ASSIGNMENT_UNAVAILABLE, INVALID_ACTOR, TRUNK_UNAVAILABLE, SELECTION_TOO_LARGE, EMPTY_SELECTION (400, nothing to retry); NO_ACTIVE_CUSTOMER (403); OPERATION_UNAVAILABLE (404); RESULTS_EXPIRED (410); REQUEST_TOO_LARGE (413); PREVIEW_BUSY (429); PREVIEW_TIMEOUT, PREVIEW_UNAVAILABLE, GATEWAY_UNAVAILABLE (503).",
+        "Build a new preview from an operation's numbers that failed and may be retried, with the same action. Answers 201 with the new operation in state preview: check its counts, then num_op_submit it. Errors: INVALID_ID, INVALID_PAYLOAD, ASSIGNMENT_UNAVAILABLE, INVALID_ACTOR, TRUNK_UNAVAILABLE, SELECTION_TOO_LARGE, EMPTY_SELECTION (400, nothing to retry); NO_ACTIVE_CUSTOMER, FORBIDDEN (403); OPERATION_UNAVAILABLE (404); RESULTS_EXPIRED (410); REQUEST_TOO_LARGE (413); PREVIEW_BUSY (429); PREVIEW_TIMEOUT, PREVIEW_UNAVAILABLE, GATEWAY_UNAVAILABLE (503); INTERNAL_ERROR (500).",
       inputSchema: { operation_id: operationId },
       annotations: WRITE_ANNOTATIONS,
     },
@@ -325,7 +330,7 @@ export function registerNumberOperationTools(
     {
       title: "Read one number field for editing",
       description:
-        "Read one field of one number before changing it with num_op_edit: cnam (published caller name), lookup (inbound caller-name lookup), trunk or friendly_name. Returns value, editable (with reason_code when false), routing_type, trunk_name and token, the 64-hex-character version token num_op_edit needs. Errors: INVALID_ID, INVALID_PARAM (400); NO_ACTIVE_CUSTOMER (403); ASSIGNMENT_UNAVAILABLE (404).",
+        "Read one field of one number before changing it with num_op_edit: cnam (published caller name), lookup (inbound caller-name lookup), trunk or friendly_name. Returns value, editable (with reason_code when false), routing_type, trunk_name and token, the 64-hex-character version token num_op_edit needs. Errors: INVALID_ID, INVALID_PARAM (400); NO_ACTIVE_CUSTOMER, FORBIDDEN (403); ASSIGNMENT_UNAVAILABLE (404); INTERNAL_ERROR (500).",
       inputSchema: {
         assignment_id: uuid("Assignment UUID of the number (the id num_list returns)"),
         field: z
@@ -347,7 +352,7 @@ export function registerNumberOperationTools(
     {
       title: "Change one field of one number",
       description:
-        "Change one field of one number you own, guarded by the token from num_op_get_edit_state: if the field changed since you read it, the edit is refused with FIELD_CHANGED (read it again). Answers 202 with a queued operation; follow it with num_op_get. Errors: EMPTY_SELECTION, INVALID_PAYLOAD, INVALID_TOKEN, INVALID_IDEMPOTENCY_KEY, INVALID_ACTION, INVALID_ACTOR, TRUNK_UNAVAILABLE, ASSIGNMENT_UNAVAILABLE, NO_ELIGIBLE_ITEMS (400); NO_ACTIVE_CUSTOMER (403); OPERATION_UNAVAILABLE (404); IDEMPOTENCY_CONFLICT, FIELD_CHANGED, TRUNK_CLASS_MISMATCH (409, the trunk's number classes exclude the number; details carry tn, trunk_name and missing_class); REQUEST_TOO_LARGE (413); GATEWAY_UNAVAILABLE (503).",
+        "Change one field of one number you own, guarded by the token from num_op_get_edit_state: if the field changed since you read it, the edit is refused with FIELD_CHANGED (read it again). Answers 202 with a queued operation; follow it with num_op_get. Errors: EMPTY_SELECTION, INVALID_PAYLOAD, INVALID_TOKEN, INVALID_IDEMPOTENCY_KEY, INVALID_ACTION, INVALID_ACTOR, TRUNK_UNAVAILABLE, ASSIGNMENT_UNAVAILABLE, NO_ELIGIBLE_ITEMS (400); NO_ACTIVE_CUSTOMER, FORBIDDEN (403); OPERATION_UNAVAILABLE (404); IDEMPOTENCY_CONFLICT, FIELD_CHANGED, TRUNK_CLASS_MISMATCH (409, the trunk's number classes exclude the number; details carry tn, trunk_name and missing_class); REQUEST_TOO_LARGE (413); GATEWAY_UNAVAILABLE (503); INTERNAL_ERROR (500).",
       inputSchema: {
         assignment_id: uuid("Assignment UUID of the number"),
         action: inlineAction,

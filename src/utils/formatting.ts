@@ -32,7 +32,16 @@ export interface ToolResult {
   [key: string]: unknown;
 }
 
-export function formatResponse(data: unknown): ToolResult {
+export interface FormatOptions {
+  // For tools that expose `list_page`: which 50 items of each list longer
+  // than 50 to show (1-based). Without it every list shows its first 50.
+  listPage?: number;
+}
+
+export function formatResponse(
+  data: unknown,
+  options: FormatOptions = {}
+): ToolResult {
   if (isErrorResponse(data)) {
     const parts = [`Error: ${data.message}`];
     if (data.body && typeof data.body === "object") {
@@ -48,10 +57,22 @@ export function formatResponse(data: unknown): ToolResult {
 
   // Non-JSON payloads (CSV, HTML) come back as plain strings.
   if (typeof data === "string") {
+    // A success with no body (204 No Content, or an empty 200/202).
+    if (data === "") {
+      return {
+        content: [
+          { type: "text", text: "Done: the API answered success with no body." },
+        ],
+      };
+    }
     return { content: [{ type: "text", text: truncateText(data) }] };
   }
 
-  const text = JSON.stringify(truncateArrays(data, MAX_ITEMS), null, 2);
+  const text = JSON.stringify(
+    truncateArrays(data, MAX_ITEMS, options.listPage),
+    null,
+    2
+  );
   return { content: [{ type: "text", text: truncateText(text) }] };
 }
 
@@ -66,28 +87,41 @@ function truncateText(text: string, hint = DEFAULT_TRUNCATION_HINT): string {
   );
 }
 
-function truncateArrays(data: unknown, maxItems: number): unknown {
+function truncateArrays(
+  data: unknown,
+  maxItems: number,
+  listPage?: number
+): unknown {
   if (Array.isArray(data)) {
     if (data.length > maxItems) {
-      const omitted = data.length - maxItems;
+      const page = listPage ?? 1;
+      const start = Math.min((page - 1) * maxItems, data.length);
+      const shown = data.slice(start, start + maxItems);
+      const totalPages = Math.ceil(data.length / maxItems);
+      const omitted = data.length - shown.length;
+      const message =
+        listPage === undefined
+          ? `Showing the first ${maxItems} of ${data.length} items; ${omitted} omitted from this output. Narrow the request, or use the tool's paging inputs if it has any.`
+          : `Showing items ${shown.length ? start + 1 : 0}-${start + shown.length} of ${data.length} (list_page ${page} of ${totalPages}); ${omitted} omitted from this output. Call again with another list_page to see the rest.`;
       return {
         _meta: {
           total: data.length,
-          returned: maxItems,
+          returned: shown.length,
           omitted,
-          has_more: true,
-          message: `Showing the first ${maxItems} of ${data.length} items; ${omitted} omitted from this output. Narrow the request, or use the tool's paging inputs if it has any.`,
+          has_more: start + shown.length < data.length,
+          ...(listPage === undefined ? {} : { list_page: page, list_pages: totalPages }),
+          message,
         },
-        items: data.slice(0, maxItems).map((v) => truncateArrays(v, maxItems)),
+        items: shown.map((v) => truncateArrays(v, maxItems, listPage)),
       };
     }
-    return data.map((v) => truncateArrays(v, maxItems));
+    return data.map((v) => truncateArrays(v, maxItems, listPage));
   }
 
   if (typeof data === "object" && data !== null) {
     const result: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(data)) {
-      result[key] = truncateArrays(value, maxItems);
+      result[key] = truncateArrays(value, maxItems, listPage);
     }
     return result;
   }

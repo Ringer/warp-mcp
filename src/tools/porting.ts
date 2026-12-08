@@ -9,6 +9,7 @@ import {
   DESTRUCTIVE_ANNOTATIONS,
 } from "../annotations.js";
 import { isValidUuid, isValidTn } from "../utils/validation.js";
+import { localPagingShape, pageList, listPageInput } from "../utils/paging.js";
 
 const portRequestId = z
   .string()
@@ -56,11 +57,11 @@ export function registerPortingTools(
     {
       title: "List port-in requests",
       description:
-        "List the active customer's port-in requests, most-recent first. Use to find an existing port request's UUID before calling port_get_request or any other per-request tool. Errors: NO_ACTIVE_CUSTOMER, INTERNAL_ERROR.",
-      inputSchema: {},
+        "List the active customer's port-in requests, most-recent first. Use to find an existing port request's UUID before calling port_get_request or any other per-request tool. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: NO_ACTIVE_CUSTOMER, INTERNAL_ERROR.",
+      inputSchema: { ...localPagingShape },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async () => formatResponse(await client.get("/v1/porting/requests"))
+    async ({ page, per_page }) => formatResponse(pageList(await client.get("/v1/porting/requests"), page, per_page))
   );
 
   server.registerTool(
@@ -93,12 +94,12 @@ export function registerPortingTools(
     {
       title: "Get a port-in request",
       description:
-        "Get one port-in request: the WARP mirror row, the live TNIQ project, the off-net carrier groups with their state, customer_actions (things you must answer with port_respond_action, each with its allowed_response) and resume (the earliest incomplete step). Also reconciles any ACTIVATED TNs into inventory (idempotent). Use this as the primary status view for a port; for the lighter progress snapshot use port_get_progress. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, CONFLICT.",
-      inputSchema: { id: portRequestId },
+        "Get one port-in request: the WARP mirror row, the live TNIQ project, the off-net carrier groups with their state, customer_actions (things you must answer with port_respond_action, each with its allowed_response) and resume (the earliest incomplete step). Also reconciles any ACTIVATED TNs into inventory (idempotent). Use this as the primary status view for a port; for the lighter progress snapshot use port_get_progress. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, CONFLICT.",
+      inputSchema: { list_page: listPageInput, id: portRequestId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ id }) =>
-      formatResponse(await client.get(`/v1/porting/requests/${id}`))
+    async ({ id, list_page }) =>
+      formatResponse(await client.get(`/v1/porting/requests/${id}`), { listPage: list_page ?? 1 })
   );
 
   server.registerTool(
@@ -378,13 +379,14 @@ export function registerPortingTools(
     {
       title: "Get port-in error groups",
       description:
-        "Get the TNIQ validation/port error groups for the project. Use after port_validate_request or a rejected submission to see what's blocking the port, then resolve with port_auto_fix (pass an error_group_id) or port_set_group_details. Errors: NOT_FOUND, TNIQ_ERROR.",
-      inputSchema: { id: portRequestId },
+        "Get the TNIQ validation/port error groups for the project. Use after port_validate_request or a rejected submission to see what's blocking the port, then resolve with port_auto_fix (pass an error_group_id) or port_set_group_details. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: NOT_FOUND, TNIQ_ERROR.",
+      inputSchema: { list_page: listPageInput, ...localPagingShape, id: portRequestId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ id }) =>
+    async ({ id, page, per_page, list_page }) =>
       formatResponse(
-        await client.get(`/v1/porting/requests/${id}/error-groups`)
+        pageList(await client.get(`/v1/porting/requests/${id}/error-groups`), page, per_page),
+        { listPage: list_page ?? 1 }
       )
   );
 
@@ -548,8 +550,9 @@ export function registerPortingTools(
     {
       title: "List port documents",
       description:
-        "List the port project's documents (LOAs, bills, CSRs, others), optionally filtered by doc_type or TN. signer_ip is present only for operator callers. Use to verify LOA coverage before port_submit_request. Errors: NOT_FOUND, TNIQ_ERROR.",
+        "List the port project's documents (LOAs, bills, CSRs, others), optionally filtered by doc_type or TN. signer_ip is present only for operator callers. Use to verify LOA coverage before port_submit_request. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: NOT_FOUND, TNIQ_ERROR.",
       inputSchema: {
+        ...localPagingShape,
         id: portRequestId,
         doc_type: z
           .string()
@@ -562,12 +565,12 @@ export function registerPortingTools(
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ id, doc_type, tn }) =>
+    async ({ id, doc_type, tn, page, per_page }) =>
       formatResponse(
-        await client.get(`/v1/porting/requests/${id}/documents`, {
+        pageList(await client.get(`/v1/porting/requests/${id}/documents`, {
           doc_type,
           tn,
-        })
+        }), page, per_page)
       )
   );
 
@@ -706,12 +709,12 @@ export function registerPortingTools(
     {
       title: "Get port-in audit history",
       description:
-        "Get the audit timeline for the port request (tenant-scoped, newest-first). Use to see who did what and when — submissions, cancels, document uploads, state changes. Errors: NOT_FOUND, INTERNAL_ERROR.",
-      inputSchema: { id: portRequestId },
+        "Get the audit timeline for the port request (tenant-scoped, newest-first). Use to see who did what and when — submissions, cancels, document uploads, state changes. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: NOT_FOUND, INTERNAL_ERROR.",
+      inputSchema: { ...localPagingShape, id: portRequestId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ id }) =>
-      formatResponse(await client.get(`/v1/porting/requests/${id}/history`))
+    async ({ id, page, per_page }) =>
+      formatResponse(pageList(await client.get(`/v1/porting/requests/${id}/history`), page, per_page))
   );
 
   server.registerTool(
@@ -719,12 +722,12 @@ export function registerPortingTools(
     {
       title: "List port-in notes",
       description:
-        "List the port request's notes. Operators also see internal notes; customers see only customer-visibility notes. Add notes with port_add_note. Errors: NOT_FOUND, INTERNAL_ERROR.",
-      inputSchema: { id: portRequestId },
+        "List the port request's notes. Operators also see internal notes; customers see only customer-visibility notes. Add notes with port_add_note. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: NOT_FOUND, INTERNAL_ERROR.",
+      inputSchema: { ...localPagingShape, id: portRequestId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ id }) =>
-      formatResponse(await client.get(`/v1/porting/requests/${id}/notes`))
+    async ({ id, page, per_page }) =>
+      formatResponse(pageList(await client.get(`/v1/porting/requests/${id}/notes`), page, per_page))
   );
 
   server.registerTool(

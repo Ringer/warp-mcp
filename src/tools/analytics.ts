@@ -4,6 +4,7 @@ import type { WarpClient } from "../client.js";
 import { formatResponse, errorResult } from "../utils/formatting.js";
 import { READ_ONLY_ANNOTATIONS } from "../annotations.js";
 import { isValidDate, isValidUuid } from "../utils/validation.js";
+import { localPagingShape, pageList } from "../utils/paging.js";
 
 // formatResponse truncates any array over 50 items, while next_cursor advances
 // past the WHOLE page the server built. A larger limit would therefore show the
@@ -267,8 +268,9 @@ export function registerAnalyticsTools(
     {
       title: "Get call trend data",
       description:
-        "Get time-bucketed CDR aggregates for a date range, suitable for charts and spotting traffic patterns over time. Choose hour granularity for a single day, day for weeks, week for months. Wholesale margin is never included. Errors: INVALID_DATE, INVALID_GRANULARITY, CDR_QUERY_FAILED.",
+        "Get time-bucketed CDR aggregates for a date range, suitable for charts and spotting traffic patterns over time. Choose hour granularity for a single day, day for weeks, week for months. Wholesale margin is never included. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: INVALID_DATE, INVALID_GRANULARITY, CDR_QUERY_FAILED.",
       inputSchema: {
+        ...localPagingShape,
         start_date: startDate,
         end_date: endDate,
         tz_offset_minutes: tzOffset,
@@ -281,12 +283,12 @@ export function registerAnalyticsTools(
     },
     async (args) =>
       formatResponse(
-        await client.get("/v1/cdr/trends", {
+        pageList(await client.get("/v1/cdr/trends", {
           start_date: args.start_date,
           end_date: args.end_date,
           tz_offset_minutes: args.tz_offset_minutes,
           granularity: args.granularity,
-        })
+        }), args.page, args.per_page)
       )
   );
 }

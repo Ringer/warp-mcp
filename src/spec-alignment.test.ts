@@ -577,9 +577,11 @@ describe("tools match the customer spec", () => {
 
   it("msg_list_campaign_numbers describes the item fields and caps per_page at 50", async () => {
     const d = await description("msg_list_campaign_numbers");
-    for (const field of ["phone_number", "assigned_at", "messaging_status", "failure_reason", "retryable", "ready_at", "unknown"]) {
+    for (const field of ["phone_number", "assigned_at", "messaging_status", "failure_reason", "retryable", "ready_at", "unknown", "is_active", "25 November 2026"]) {
       expect(d, field).toContain(field);
     }
+    expect(d).toContain("is_active is always true");
+    expect(d).toContain("read messaging_status for whether it can send");
     const sent = await call("msg_list_campaign_numbers", { id: "CABC123", page: 2, per_page: 50 });
     expect(sent.method).toBe("GET");
     expect(sent.path).toBe("/v1/messaging/campaigns/CABC123/numbers");
@@ -763,5 +765,163 @@ describe("tools match the customer spec", () => {
     expect(form.get("signer_name")).toBe("Pat Doe");
     expect(form.get("signed_at")).toBe("2026-12-08T15:04:05Z");
     expect((form.get("file") as File).name).toBe("loa.pdf");
+  });
+  // -------------------------------------------------------------------
+  // Fix round 1: every fetched row is reachable; review minors
+  // -------------------------------------------------------------------
+
+  async function refused(name: string, args: Record<string, unknown>) {
+    fetchMock.mockReset();
+    const r = await client.callTool({ name, arguments: args });
+    expect(r.isError, `${name} ${JSON.stringify(args)}`).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  }
+
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ id: i + 1 }));
+
+  it("key_get_audit pages the whole list itself and sends no paging to the API", async () => {
+    const sent = await call(
+      "key_get_audit",
+      { customer_id: UUID, key_id: UUID2, page: 2 },
+      { success: true, data: rows(100) }
+    );
+    expect(sent.path).toBe(`/v1/customers/${UUID}/api-keys/${UUID2}/audit`);
+    expect(sent.query).toEqual({});
+    const out = JSON.parse(sent.text);
+    expect(out.data.map((r: { id: number }) => r.id)).toEqual(rows(100).slice(50).map((r) => r.id));
+    expect(out.pagination).toEqual({ page: 2, per_page: 50, total: 100, total_pages: 2 });
+    await refused("key_get_audit", { customer_id: UUID, key_id: UUID2, per_page: 51 });
+  });
+
+  it("port_get_history and trunk_list_ips page locally; ips are paged inside data", async () => {
+    const hist = await call("port_get_history", { id: UUID, page: 4, per_page: 50 }, { success: true, data: rows(200) });
+    const h = JSON.parse(hist.text);
+    expect(h.data[0].id).toBe(151);
+    expect(h.pagination.total_pages).toBe(4);
+    fetchMock.mockReset();
+    const ips = await call(
+      "trunk_list_ips",
+      { trunk_id: UUID, page: 2, per_page: 10 },
+      { success: true, data: { trunk_group_id: UUID, ips: rows(25) } }
+    );
+    const d = JSON.parse(ips.text).data;
+    expect(d.ips.map((r: { id: number }) => r.id)).toEqual([11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+    expect(d.pagination).toEqual({ page: 2, per_page: 10, total: 25, total_pages: 3 });
+    expect(d.trunk_group_id).toBe(UUID);
+  });
+
+  it("bill_list_ledger fetches only up to the end of the page and refuses past 500", async () => {
+    const sent = await call("bill_list_ledger", { page: 2, per_page: 50 }, { success: true, data: rows(100) });
+    expect(sent.path).toBe("/v1/billing/ledger");
+    expect(sent.query).toEqual({ limit: "100" });
+    const out = JSON.parse(sent.text);
+    expect(out.data[0].id).toBe(51);
+    expect(out.data).toHaveLength(50);
+    expect(out.pagination).toEqual({ page: 2, per_page: 50, has_more: true });
+    fetchMock.mockReset();
+    const short = await call("bill_list_ledger", {}, { success: true, data: rows(7) });
+    expect(short.query).toEqual({ limit: "50" });
+    expect(JSON.parse(short.text).pagination.has_more).toBe(false);
+    expect(await inputKeys("bill_list_ledger")).toEqual(["page", "per_page"]);
+    await refused("bill_list_ledger", { page: 11, per_page: 50 });
+  });
+
+  it("list_page shows the next 50 of a list inside a record", async () => {
+    const lines = rows(120);
+    const sent = await call(
+      "bill_get_invoice",
+      { invoice_id: UUID, list_page: 3 },
+      { success: true, data: { id: UUID, lines } }
+    );
+    expect(sent.query).toEqual({});
+    const out = JSON.parse(sent.text).data.lines;
+    expect(out.items.map((r: { id: number }) => r.id)).toEqual(lines.slice(100).map((r) => r.id));
+    expect(out._meta).toMatchObject({ total: 120, returned: 20, list_page: 3, list_pages: 3, has_more: false });
+    fetchMock.mockReset();
+    const first = await call("bill_get_invoice", { invoice_id: UUID }, { success: true, data: { lines } });
+    expect(JSON.parse(first.text).data.lines._meta).toMatchObject({ returned: 50, list_page: 1, has_more: true });
+  });
+
+  it("num_op_list does not send list_page to the API", async () => {
+    const sent = await call("num_op_list", { size: 20, list_page: 2 });
+    expect(sent.query).toEqual({ size: "20" });
+  });
+
+  it("msg_list, msg_list_brands and msg_list_campaigns cap per_page at 50", async () => {
+    for (const name of ["msg_list", "msg_list_brands", "msg_list_campaigns"]) {
+      await refused(name, { per_page: 51 });
+      await refused(name, { per_page: 0 });
+    }
+    const sent = await call("msg_list_brands", { page: 2, per_page: 50 });
+    expect(sent.query).toEqual({ page: "2", per_page: "50" });
+  });
+
+  it("bill_update_auto_recharge requires enabled", async () => {
+    await refused("bill_update_auto_recharge", { threshold: "250.00", amount: "500.00" });
+    const sent = await call("bill_update_auto_recharge", { enabled: false });
+    expect(sent.method).toBe("PUT");
+    expect(sent.body).toEqual({ enabled: false });
+  });
+
+  it("a success with no body says so instead of returning empty text", async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    const r = await client.callTool({
+      name: "team_revoke_invitation",
+      arguments: { customer_id: UUID, invitation_id: UUID2 },
+    });
+    expect(r.isError).toBeFalsy();
+    const content = r.content as Array<{ type: string; text: string }>;
+    expect(content).toEqual([{ type: "text", text: "Done: the API answered success with no body." }]);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(init.method).toBe("DELETE");
+    expect(new URL(url).pathname).toBe(`/v1/customers/${UUID}/invitations/${UUID2}`);
+  });
+
+  it("bill_pay and msg_grant_claim_request are marked destructive", async () => {
+    const { tools } = await client.listTools();
+    for (const name of ["bill_pay", "msg_grant_claim_request"]) {
+      expect(tools.find((t) => t.name === name)?.annotations?.destructiveHint, name).toBe(true);
+    }
+  });
+
+  it("port tools enforce the spec's required fields and note visibility", async () => {
+    await refused("port_create_request", { name: "Move" });
+    const created = await call("port_create_request", { name: "Move", desired_due_date: "2027-01-15" });
+    expect(created.method).toBe("POST");
+    expect(created.path).toBe("/v1/porting/requests");
+    expect(created.body).toEqual({ name: "Move", desired_due_date: "2027-01-15" });
+    await refused("port_add_note", { id: UUID, body: "hi", visibility: "internal" });
+    fetchMock.mockReset();
+    const note = await call("port_add_note", { id: UUID, body: "hi", visibility: "customer" });
+    expect(note.path).toBe(`/v1/porting/requests/${UUID}/notes`);
+    expect(note.body).toEqual({ body: "hi", visibility: "customer" });
+  });
+
+  it("port_activate and port_resubmit_request send tns only when given", async () => {
+    for (const [name, suffix] of [["port_activate", "activate"], ["port_resubmit_request", "resubmit"]]) {
+      fetchMock.mockReset();
+      const whole = await call(name, { id: UUID });
+      expect(whole.method).toBe("POST");
+      expect(whole.path).toBe(`/v1/porting/requests/${UUID}/${suffix}`);
+      expect(whole.body).toBeUndefined();
+      fetchMock.mockReset();
+      const subset = await call(name, { id: UUID, tns: ["3035551234"] });
+      expect(subset.body).toEqual({ tns: ["3035551234"] });
+    }
+  });
+
+  it("trunk_update_endpoint, role tools and num_search enforce the spec's limits", async () => {
+    for (const bad of [{ port: 70000 }, { priority: 0 }, { weight: 101 }]) {
+      await refused("trunk_update_endpoint", { trunk_id: UUID, endpoint_id: UUID2, ...bad });
+    }
+    await refused("team_update_role", { customer_id: UUID, role_id: UUID2, display_name: "x".repeat(129) });
+    await refused("team_update_role", { customer_id: UUID, role_id: UUID2, description: "x".repeat(513) });
+    await refused("team_duplicate_role", { customer_id: UUID, role_id: UUID2, name: "x".repeat(65), display_name: "Copy" });
+    await refused("team_duplicate_role", { customer_id: UUID, role_id: UUID2, name: "copy", display_name: "" });
+    await refused("num_search", { size: 51 });
+    await refused("num_search", { page: 0 });
+    const sent = await call("num_search", { npa: "303", size: 50, page: 2 });
+    expect(sent.path).toBe("/v1/numbers/search");
+    expect(sent.query).toMatchObject({ npa: "303", size: "50", page: "2" });
   });
 });

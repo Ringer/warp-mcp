@@ -2,13 +2,35 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { WarpClient } from "../client.js";
-import { formatBinary, formatResponse } from "../utils/formatting.js";
+import { errorResult, formatBinary, formatResponse } from "../utils/formatting.js";
 import {
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   IDEMPOTENT_WRITE_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
 } from "../annotations.js";
+import { localPagingShape, pageList, listPageInput } from "../utils/paging.js";
+
+// GET /v1/billing/ledger takes only `limit` (at most 500), newest first.
+const LEDGER_MAX_ROWS = 500;
+
+function ledgerPage(res: unknown, page: number, perPage: number): unknown {
+  if (typeof res !== "object" || res === null) return res;
+  const env = res as Record<string, unknown> & { data?: unknown };
+  if (!Array.isArray(env.data)) return res;
+  const rows = env.data;
+  const start = (page - 1) * perPage;
+  return {
+    ...env,
+    data: rows.slice(start, start + perPage),
+    pagination: {
+      page,
+      per_page: perPage,
+      // A full fetch means older rows may exist, up to the API's 500.
+      has_more: rows.length === page * perPage && page * perPage < LEDGER_MAX_ROWS,
+    },
+  };
+}
 
 const invoiceId = z.string().describe("Invoice id (from bill_list_invoices)");
 const cardId = z
@@ -43,20 +65,38 @@ export function registerBillingTools(
     {
       title: "List ledger transactions",
       description:
-        "List your billing ledger journal (one row per charge, payment or adjustment), most recent first. Use to trace a single charge, e.g. 'why did my balance drop yesterday'; for what a period was spent on use bill_get_ledger_statement. limit defaults to 100; the API ignores a value outside 1-500. Errors: NO_ACTIVE_CUSTOMER; INTERNAL_ERROR (500).",
+        "List your billing ledger journal (one row per charge, payment or adjustment), most recent first. Use to trace a single charge, e.g. 'why did my balance drop yesterday'; for what a period was spent on use bill_get_ledger_statement. Paged: page and per_page (up to 50); pagination gives page, per_page and has_more. The API returns at most the 500 most recent entries and has no date filter, so page x per_page may not exceed 500; older entries are reachable only as totals in bill_get_ledger_statement. Errors: NO_ACTIVE_CUSTOMER; INTERNAL_ERROR (500).",
       inputSchema: {
-        limit: z
+        page: z
           .number()
           .int()
           .min(1)
           .max(500)
           .optional()
-          .describe("Max rows to return (1-500, default 100)"),
+          .describe("Page, 1-based (default 1); page x per_page may not exceed 500"),
+        per_page: z
+          .number()
+          .int()
+          .min(1)
+          .max(50)
+          .optional()
+          .describe("Entries per page, 1-50 (default 50)"),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ limit }) =>
-      formatResponse(await client.get("/v1/billing/ledger", { limit }))
+    async ({ page, per_page }) => {
+      const p = page ?? 1;
+      const pp = per_page ?? 50;
+      if (p * pp > LEDGER_MAX_ROWS) {
+        return errorResult(
+          `page x per_page is ${p * pp}; the ledger API returns at most the ${LEDGER_MAX_ROWS} most recent entries. Use a smaller page, or bill_get_ledger_statement for older periods.`
+        );
+      }
+      // The API has only a limit: fetch the rows up to the end of this page
+      // and show the page. Every fetched row is on this page or an earlier one.
+      const res = await client.get("/v1/billing/ledger", { limit: p * pp });
+      return formatResponse(ledgerPage(res, p, pp));
+    }
   );
 
   server.registerTool(
@@ -64,8 +104,9 @@ export function registerBillingTools(
     {
       title: "Get ledger statement by SKU",
       description:
-        "Roll your ledger up per SKU for a date range, to see what a period was spent on: lines per SKU plus charge_total and net_amount. from is inclusive (default 30 days ago), to is exclusive (default now); both take RFC3339 or YYYY-MM-DD. The raw journal (bill_list_ledger) stays the place to reconcile a single charge.",
+        "Roll your ledger up per SKU for a date range, to see what a period was spent on: lines per SKU plus charge_total and net_amount. from is inclusive (default 30 days ago), to is exclusive (default now); both take RFC3339 or YYYY-MM-DD. The raw journal (bill_list_ledger) stays the place to reconcile a single charge. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages.",
       inputSchema: {
+        ...localPagingShape,
         from: z
           .string()
           .optional()
@@ -77,9 +118,9 @@ export function registerBillingTools(
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ from, to }) =>
+    async ({ from, to, page, per_page }) =>
       formatResponse(
-        await client.get("/v1/billing/ledger/statement", { from, to })
+        pageList(await client.get("/v1/billing/ledger/statement", { from, to }), page, per_page, "lines")
       )
   );
 
@@ -88,11 +129,11 @@ export function registerBillingTools(
     {
       title: "List invoices",
       description:
-        "List your invoices, newest billing period first. Use to find an invoice id before fetching it with bill_get_invoice. Errors: NO_ACTIVE_CUSTOMER; INTERNAL_ERROR (500).",
-      inputSchema: {},
+        "List your invoices, newest billing period first. Use to find an invoice id before fetching it with bill_get_invoice. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: NO_ACTIVE_CUSTOMER; INTERNAL_ERROR (500).",
+      inputSchema: { ...localPagingShape },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async () => formatResponse(await client.get("/v1/invoices"))
+    async ({ page, per_page }) => formatResponse(pageList(await client.get("/v1/invoices"), page, per_page))
   );
 
   server.registerTool(
@@ -100,12 +141,12 @@ export function registerBillingTools(
     {
       title: "Get an invoice",
       description:
-        "Get one invoice in full: header (number, period, status, totals, balance_due), lines, tax lines and payment applications. Errors: NO_ACTIVE_CUSTOMER; NOT_FOUND (404, not found or not yours); INTERNAL_ERROR (500).",
-      inputSchema: { invoice_id: invoiceId },
+        "Get one invoice in full: header (number, period, status, totals, balance_due), lines, tax lines and payment applications. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: NO_ACTIVE_CUSTOMER; NOT_FOUND (404, not found or not yours); INTERNAL_ERROR (500).",
+      inputSchema: { list_page: listPageInput, invoice_id: invoiceId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ invoice_id }) =>
-      formatResponse(await client.get(`/v1/invoices/${invoice_id}`))
+    async ({ invoice_id, list_page }) =>
+      formatResponse(await client.get(`/v1/invoices/${invoice_id}`), { listPage: list_page ?? 1 })
   );
 
   server.registerTool(
@@ -147,12 +188,12 @@ export function registerBillingTools(
     {
       title: "Get card payments overview",
       description:
-        'Get the card payments summary: account_type, balance, owed_now and open_invoices, the default card and saved cards, invoice autopay (autopay.disabled_by_ringer is true when Ringer support turned it off), auto-recharge, and the payment limits. Money is a decimal string with two places. When card payments are not available the answer is exactly {"enabled": false}. Errors: NO_ACTIVE_CUSTOMER; INTERNAL_ERROR (500).',
-      inputSchema: {},
+        'Get the card payments summary: account_type, balance, owed_now and open_invoices, the default card and saved cards, invoice autopay (autopay.disabled_by_ringer is true when Ringer support turned it off), auto-recharge, and the payment limits. Money is a decimal string with two places. When card payments are not available the answer is exactly {"enabled": false}. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: NO_ACTIVE_CUSTOMER; INTERNAL_ERROR (500).',
+      inputSchema: { list_page: listPageInput },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async () =>
-      formatResponse(await client.get("/v1/billing/payments/overview"))
+    async ({ list_page }) =>
+      formatResponse(await client.get("/v1/billing/payments/overview"), { listPage: list_page ?? 1 })
   );
 
   server.registerTool(
@@ -160,12 +201,12 @@ export function registerBillingTools(
     {
       title: "List saved cards",
       description:
-        "List your saved cards (id, brand, last4, expiry, funding, cardholder_name, is_default, status active | pending_verification | deactivated | expired | revoked). Removed cards and cards that failed verification are not listed; a deactivated card declined every automatic attempt. Adding a card is done in the WARP portal (the card form sends the number straight to the card vault). Errors: NO_ACTIVE_CUSTOMER; PAYMENTS_UNAVAILABLE (503); INTERNAL_ERROR (500).",
-      inputSchema: {},
+        "List your saved cards (id, brand, last4, expiry, funding, cardholder_name, is_default, status active | pending_verification | deactivated | expired | revoked). Removed cards and cards that failed verification are not listed; a deactivated card declined every automatic attempt. Adding a card is done in the WARP portal (the card form sends the number straight to the card vault). Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: NO_ACTIVE_CUSTOMER; PAYMENTS_UNAVAILABLE (503); INTERNAL_ERROR (500).",
+      inputSchema: { ...localPagingShape },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async () =>
-      formatResponse(await client.get("/v1/billing/payment-methods"))
+    async ({ page, per_page }) =>
+      formatResponse(pageList(await client.get("/v1/billing/payment-methods"), page, per_page))
   );
 
   server.registerTool(
@@ -280,7 +321,7 @@ export function registerBillingTools(
             "Idempotency-Key, at most 200 characters. Omit to have one generated; reuse the returned key when retrying this payment."
           ),
       },
-      annotations: WRITE_ANNOTATIONS,
+      annotations: DESTRUCTIVE_ANNOTATIONS,
     },
     async ({ amount, invoice_id, payment_method_id, idempotency_key }) => {
       const key = idempotency_key ?? randomUUID();
@@ -317,9 +358,11 @@ export function registerBillingTools(
     {
       title: "Update auto-recharge",
       description:
-        'Turn prepaid auto-recharge on or off, or change it. When enabled, the default card is charged amount (plus the 2.5% card fee) whenever the balance falls below threshold, at most once every 15 minutes. threshold and amount are dollar strings with at most two decimals ("250.00"); amount must be $10.00 to $10,000.00, and an active card is required. Prepaid accounts only. A portal session needs a fresh 2FA step-up; an API key does not. Errors: NO_ACTIVE_CUSTOMER; STEP_UP_REQUIRED, IMPERSONATION_READ_ONLY (403); VALIDATION_ERROR, INVALID_PAYLOAD, AMOUNT_OUT_OF_RANGE (400); AUTO_RECHARGE_UNAVAILABLE; NO_ACTIVE_CARD; PAYMENTS_UNAVAILABLE (503); INTERNAL_ERROR (500).',
+        'Turn prepaid auto-recharge on or off, or change it: enabled is required on every call, and threshold and amount are required when it is true. When enabled, the default card is charged amount (plus the 2.5% card fee) whenever the balance falls below threshold, at most once every 15 minutes. threshold and amount are dollar strings with at most two decimals ("250.00"); amount must be $10.00 to $10,000.00, and an active card is required. Prepaid accounts only. A portal session needs a fresh 2FA step-up; an API key does not. Errors: NO_ACTIVE_CUSTOMER; STEP_UP_REQUIRED, IMPERSONATION_READ_ONLY (403); VALIDATION_ERROR, INVALID_PAYLOAD, AMOUNT_OUT_OF_RANGE (400); AUTO_RECHARGE_UNAVAILABLE; NO_ACTIVE_CARD; PAYMENTS_UNAVAILABLE (503); INTERNAL_ERROR (500).',
       inputSchema: {
-        enabled: z.boolean().optional().describe("Turn auto-recharge on or off"),
+        enabled: z
+          .boolean()
+          .describe("Turn auto-recharge on or off; required on every call, so send the current value to change only threshold or amount"),
         threshold: dollars
           .optional()
           .describe('Recharge when the balance falls below this, e.g. "250.00"'),

@@ -9,6 +9,7 @@ import {
   DESTRUCTIVE_ANNOTATIONS,
 } from "../annotations.js";
 import { isValidUuid } from "../utils/validation.js";
+import { localPagingShape, pageList, listPageInput } from "../utils/paging.js";
 
 const customerId = z
   .string()
@@ -34,12 +35,12 @@ export function registerTeamTools(
     {
       title: "List team members",
       description:
-        "List every user holding a role in this customer, alphabetical by email. Use to see who is on the team and which role each member holds, or to find a user UUID for team_update_member_role / team_remove_member. Requires the team:read scope. Errors: FORBIDDEN (403); INTERNAL_ERROR (500).",
-      inputSchema: { customer_id: customerId },
+        "List every user holding a role in this customer, alphabetical by email. Use to see who is on the team and which role each member holds, or to find a user UUID for team_update_member_role / team_remove_member. Requires the team:read scope. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: FORBIDDEN (403); INTERNAL_ERROR (500).",
+      inputSchema: { ...localPagingShape, customer_id: customerId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ customer_id }) =>
-      formatResponse(await client.get(`/v1/customers/${customer_id}/members`))
+    async ({ customer_id, page, per_page }) =>
+      formatResponse(pageList(await client.get(`/v1/customers/${customer_id}/members`), page, per_page))
   );
 
   server.registerTool(
@@ -91,12 +92,12 @@ export function registerTeamTools(
     {
       title: "List roles",
       description:
-        "List the system roles plus this customer's custom roles. Use to find a role UUID for team_update_member_role, team_get_role, team_update_role, team_duplicate_role, or team_delete_role. Requires the team:read scope. Errors: FORBIDDEN (403); INTERNAL_ERROR (500).",
-      inputSchema: { customer_id: customerId },
+        "List the system roles plus this customer's custom roles. Use to find a role UUID for team_update_member_role, team_get_role, team_update_role, team_duplicate_role, or team_delete_role. Requires the team:read scope. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: FORBIDDEN (403); INTERNAL_ERROR (500).",
+      inputSchema: { list_page: listPageInput, ...localPagingShape, customer_id: customerId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ customer_id }) =>
-      formatResponse(await client.get(`/v1/customers/${customer_id}/roles`))
+    async ({ customer_id, page, per_page, list_page }) =>
+      formatResponse(pageList(await client.get(`/v1/customers/${customer_id}/roles`), page, per_page), { listPage: list_page ?? 1 })
   );
 
   server.registerTool(
@@ -104,13 +105,14 @@ export function registerTeamTools(
     {
       title: "Get a role",
       description:
-        "Get one role (system or customer-owned) with its full scope list. Use to inspect exactly what a role grants before assigning it (team_update_member_role) or editing it (team_update_role). Requires the team:read scope. Errors: INVALID_ID (400); NOT_FOUND (404); INTERNAL_ERROR (500).",
-      inputSchema: { customer_id: customerId, role_id: roleId },
+        "Get one role (system or customer-owned) with its full scope list. Use to inspect exactly what a role grants before assigning it (team_update_member_role) or editing it (team_update_role). Requires the team:read scope. A list inside longer than 50 is cut to 50 with _meta; list_page shows the next 50. Errors: INVALID_ID (400); NOT_FOUND (404); INTERNAL_ERROR (500).",
+      inputSchema: { list_page: listPageInput, customer_id: customerId, role_id: roleId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ customer_id, role_id }) =>
+    async ({ customer_id, role_id, list_page }) =>
       formatResponse(
-        await client.get(`/v1/customers/${customer_id}/roles/${role_id}`)
+        await client.get(`/v1/customers/${customer_id}/roles/${role_id}`),
+        { listPage: list_page ?? 1 }
       )
   );
 
@@ -260,13 +262,13 @@ export function registerTeamTools(
     {
       title: "List pending invitations",
       description:
-        "List every unaccepted, unexpired team invitation for this customer, to see who has been invited. Inviting someone is done in the WARP portal. Requires the team:read scope; the customer must be your own active customer. Errors: INVALID_CUSTOMER_ID (400); NO_ACTIVE_CUSTOMER; NOT_A_MEMBER (403); INTERNAL_ERROR (500).",
-      inputSchema: { customer_id: customerId },
+        "List every unaccepted, unexpired team invitation for this customer, to see who has been invited. Inviting someone is done in the WARP portal. Requires the team:read scope; the customer must be your own active customer. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: INVALID_CUSTOMER_ID (400); NO_ACTIVE_CUSTOMER; NOT_A_MEMBER (403); INTERNAL_ERROR (500).",
+      inputSchema: { ...localPagingShape, customer_id: customerId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ customer_id }) =>
+    async ({ customer_id, page, per_page }) =>
       formatResponse(
-        await client.get(`/v1/customers/${customer_id}/invitations`)
+        pageList(await client.get(`/v1/customers/${customer_id}/invitations`), page, per_page)
       )
   );
 
@@ -298,13 +300,13 @@ export function registerTeamTools(
     {
       title: "List HubSpot contacts for invites",
       description:
-        "List the contacts of the customer's linked HubSpot company, the people a team invitation is usually addressed to. An empty list means the customer has no HubSpot link (or the integration is not configured). Requires the team:read scope; the customer must be your own active customer. Errors: INVALID_CUSTOMER_ID (400); NO_ACTIVE_CUSTOMER; NOT_A_MEMBER (403); NOT_FOUND (404).",
-      inputSchema: { customer_id: customerId },
+        "List the contacts of the customer's linked HubSpot company, the people a team invitation is usually addressed to. An empty list means the customer has no HubSpot link (or the integration is not configured). Requires the team:read scope; the customer must be your own active customer. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: INVALID_CUSTOMER_ID (400); NO_ACTIVE_CUSTOMER; NOT_A_MEMBER (403); NOT_FOUND (404).",
+      inputSchema: { ...localPagingShape, customer_id: customerId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ customer_id }) =>
+    async ({ customer_id, page, per_page }) =>
       formatResponse(
-        await client.get(`/v1/customers/${customer_id}/hubspot-contacts`)
+        pageList(await client.get(`/v1/customers/${customer_id}/hubspot-contacts`), page, per_page)
       )
   );
 }
