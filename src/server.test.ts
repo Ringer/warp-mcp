@@ -157,7 +157,127 @@ describe("warp-mcp server", () => {
     const parsed = JSON.parse(content[0].text);
     expect(parsed._meta.total).toBe(120);
     expect(parsed._meta.returned).toBe(50);
+    expect(parsed._meta.omitted).toBe(70);
+    expect(parsed._meta.message).toContain("70 omitted");
     expect(parsed.items).toHaveLength(50);
+  });
+
+  it("num_bulk_order never drops per-number results and lists every failure", async () => {
+    const results = Array.from({ length: 120 }, (_, i) => ({
+      tn: String(3035550000 + i),
+      status: "ok",
+      assignment_id: `a-${i}`,
+    }));
+    results[77] = { tn: "3035550077", status: "failed", error: "unconfirmed" } as never;
+    results[110] = { tn: "3035550110", status: "failed", error: "already_reserved" } as never;
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: { total: 120, succeeded: 118, failed: 2, results },
+      })
+    );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "num_bulk_order",
+      arguments: {
+        idempotency_key: "0b9a8c7d-6e5f-4a3b-9c1d-2e3f4a5b6c7d",
+        tns: results.map((r) => r.tn),
+      },
+    });
+
+    const content = result.content as Array<{ type: string; text: string }>;
+    const parsed = JSON.parse(content[0].text);
+    expect(parsed.data.results).toHaveLength(120);
+    expect(parsed.data.results[77].error).toBe("unconfirmed");
+    const failures = content.slice(1).map((c) => c.text).join("\n");
+    expect(failures).toContain("3035550077: unconfirmed");
+    expect(failures).toContain("3035550110: already_reserved");
+    expect(failures).toContain("2 of 120");
+  });
+
+  it("num_bulk_route keeps every per-number result", async () => {
+    const results = Array.from({ length: 150 }, (_, i) => ({
+      tn: String(3035550000 + i),
+      status: i === 140 ? "failed" : "ok",
+      ...(i === 140 ? { error: "trunk_class_mismatch" } : {}),
+    }));
+    fetchMock.mockResolvedValue(
+      jsonResponse({ success: true, data: { total: 150, results } })
+    );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "num_bulk_route",
+      arguments: {
+        tns: results.map((r) => r.tn),
+        trunk_id: "11111111-2222-4333-8444-555555555555",
+      },
+    });
+    const content = result.content as Array<{ type: string; text: string }>;
+    expect(JSON.parse(content[0].text).data.results).toHaveLength(150);
+    expect(content.map((c) => c.text).join("\n")).toContain(
+      "3035550140: trunk_class_mismatch"
+    );
+  });
+
+  it("refuses the all-zero UUID as an idempotency key", async () => {
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+    const nil = "00000000-0000-0000-0000-000000000000";
+    for (const [name, args] of [
+      ["num_order", { tn: "3035551234", idempotency_key: nil }],
+      ["num_release", { tn: "3035551234", idempotency_key: nil }],
+      ["num_bulk_order", { tns: ["3035551234"], idempotency_key: nil }],
+    ] as const) {
+      const result = await client.callTool({ name, arguments: args });
+      expect(result.isError, name).toBe(true);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("num_release returns its key on 409, 500 and network failure", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { success: false, error: { code: "IDEMPOTENCY_IN_PROGRESS", message: "running" } },
+          409
+        )
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { success: false, error: { code: "INTERNAL_ERROR", message: "boom" } },
+          500
+        )
+      )
+      .mockRejectedValueOnce(new TypeError("fetch failed"));
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    for (const expected of ["IDEMPOTENCY_IN_PROGRESS", "INTERNAL_ERROR", "Network error"]) {
+      const call = fetchMock.mock.calls.length;
+      const result = await client.callTool({
+        name: "num_release",
+        arguments: { tn: "3035551234" },
+      });
+      const key = fetchMock.mock.calls[call][1].headers["Idempotency-Key"];
+      expect(key).toMatch(/^[0-9a-f-]{36}$/);
+      expect(result.isError).toBe(true);
+      const text = (result.content as Array<{ text: string }>)
+        .map((c) => c.text)
+        .join("\n");
+      expect(text).toContain(expected);
+      expect(text).toContain(key);
+    }
+  });
+
+  it("num_search describes the toll-free search contract", async () => {
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+    const { tools } = await client.listTools();
+    const search = tools.find((t) => t.name === "num_search");
+    expect(search?.description).toContain("per_search_limit");
+    const pattern = (
+      search?.inputSchema as { properties: Record<string, { description?: string }> }
+    ).properties.pattern.description;
+    expect(pattern).toContain("855***RING");
   });
 
   it("pages CDR details by cursor, not page/per_page", async () => {

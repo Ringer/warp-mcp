@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { WarpClient } from "../client.js";
-import { formatResponse } from "../utils/formatting.js";
+import {
+  formatResponse,
+  failedResultsSummary,
+  type ToolResult,
+} from "../utils/formatting.js";
 import {
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
@@ -26,6 +30,22 @@ const tn = z
 // with an optional leading "+", after trimming surrounding whitespace; a SIP
 // URI is refused with 400 INVALID_REQUEST.
 const isForwardPhone = (v: string): boolean => /^\+?[0-9]{7,15}$/.test(v.trim());
+
+// Idempotency keys: a UUID other than the all-zero UUID, which WARP treats as
+// no request id (it never replays).
+const NIL_UUID = "00000000-0000-0000-0000-000000000000";
+const isUsableKey = (v: string): boolean =>
+  isValidUuid(v) && v.toLowerCase() !== NIL_UUID;
+const KEY_MESSAGE = "Must be a UUID other than the all-zero UUID";
+
+// Bulk-assign / bulk-route results are a per-number outcome list the caller
+// must act on: show every entry, and list every failure in its own block.
+function formatPerNumberResults(data: unknown): ToolResult {
+  const result = formatResponse(data, { maxItems: Infinity, compact: true });
+  const failures = failedResultsSummary(data);
+  if (failures) result.content.push({ type: "text", text: failures });
+  return result;
+}
 
 export function registerNumberTools(
   server: McpServer,
@@ -90,7 +110,7 @@ export function registerNumberTools(
     {
       title: "Search available numbers",
       description:
-        "Search upstream inventory for PURCHASABLE telephone numbers by area code, rate center, locality, or digit pattern. Returns paginated candidates you do not yet own. Use this before ordering; then buy a candidate with num_order (or many with num_bulk_order). For numbers you already own use num_list.",
+        "Search upstream inventory for PURCHASABLE telephone numbers by area code, rate center, locality, or pattern. Returns a paginated list of candidates you do not yet own; each names the provider that supplies it. Use this before ordering; then buy a candidate with num_order (TNIQ only) or many with num_bulk_order (pass each provider in provider_by_tn). For numbers you already own use num_list. Toll-free (type tfn): numbers already held by Ringer come first; the rest come from the toll-free registry, which returns at most 10 numbers per search. When the registry was searched the response carries per_search_limit=10: the results are a sample rather than the available stock, total_elements counts only the numbers returned, page has no effect, and repeating the search usually returns other numbers. When the registry cannot be searched, the answer is the numbers Ringer holds if there are any, otherwise 503 PROVIDER_UPSTREAM_ERROR; a pattern the registry refuses returns an empty list. Errors: PROVIDER_UPSTREAM_ERROR.",
       inputSchema: {
         type: z
           .enum(["did", "tfn"])
@@ -99,34 +119,54 @@ export function registerNumberTools(
         npa: z
           .string()
           .optional()
-          .describe('Area code (NPA), 3 digits, e.g. "303"'),
+          .describe(
+            "Area code (NPA), 3 digits, e.g. \"303\". Toll-free: used only when it is a toll-free code (such as 800, 833, 844, 855, 866, 877, 888); with no npa, nxx, last_4_prefix or pattern, every toll-free prefix is searched"
+          ),
         nxx: z
           .string()
           .optional()
-          .describe('Exchange (NXX), 3 digits, e.g. "629"'),
+          .describe(
+            "Exchange (NXX), 3 digits, e.g. \"629\". Toll-free: narrows the exchange"
+          ),
         state: z
           .string()
           .optional()
-          .describe('2-letter state code, e.g. "CO"'),
-        city: z.string().optional().describe("City name"),
-        locality: z.string().optional().describe("Locality name"),
+          .describe(
+            "2-letter state code, e.g. \"CO\". Does not apply to toll-free"
+          ),
+        city: z
+          .string()
+          .optional()
+          .describe("City name. Does not apply to toll-free"),
+        locality: z
+          .string()
+          .optional()
+          .describe("Locality name. Does not apply to toll-free"),
         rate_center: z
           .string()
           .optional()
-          .describe('LERG rate center name, e.g. "DENVER"'),
+          .describe(
+            "LERG rate center name, e.g. \"DENVER\". Does not apply to toll-free"
+          ),
         pattern: z
           .string()
           .optional()
-          .describe('Digit pattern to match within the number, e.g. "1234"'),
+          .describe(
+            "Digit pattern. Toll-free: 10 characters at most, matched position by position from the first digit ('*' any digit, letters stand for their keypad digits; '855***RING' is 855 numbers ending in 7464); it replaces npa, nxx and last_4_prefix"
+          ),
         last_4_prefix: z
           .string()
           .optional()
-          .describe("Prefix the last 4 digits must start with"),
+          .describe(
+            "Prefix the last 4 digits must start with (toll-free: the ending digits)"
+          ),
         page: z
           .number()
           .int()
           .optional()
-          .describe("Page number, 1-based (default 1)"),
+          .describe(
+            "Page number, 1-based (default 1). Has no effect on a toll-free search that reached the registry (per_search_limit in the response)"
+          ),
         size: z
           .number()
           .int()
@@ -216,7 +256,7 @@ export function registerNumberTools(
         tn,
         idempotency_key: z
           .string()
-          .refine(isValidUuid, "Must be a UUID")
+          .refine(isUsableKey, KEY_MESSAGE)
           .optional()
           .describe(
             "UUID sent as the Idempotency-Key header; it identifies this purchase. Omit on a first attempt: one is generated and returned in the result. To retry an order whose outcome is unknown, pass the key the earlier attempt returned, with the same tn and arguments; a same-key retry never buys the number twice, and a different key is a new order"
@@ -259,7 +299,7 @@ export function registerNumberTools(
       inputSchema: {
         idempotency_key: z
           .string()
-          .refine(isValidUuid, "Must be a UUID")
+          .refine(isUsableKey, KEY_MESSAGE)
           .describe(
             "UUID idempotency key for the batch (sent as the Idempotency-Key header and reused as procurement_request_id). To retry after an interrupted request, resend the same body with the same key"
           ),
@@ -336,7 +376,7 @@ export function registerNumberTools(
           .enum(["trunk", "forward", "reject"])
           .optional()
           .describe(
-            "Batch-level voice routing: trunk (default when trunk fields are present; needs default_trunk_id or per_tn_overrides), forward (needs forward_to_number), or reject. Forward and reject ignore trunk fields. Voicemail is not yet available"
+            'Batch-level voice routing: "trunk" (default when trunk fields are present), "forward", or "reject". Voicemail is not yet available and 400s. Forward and reject do not use the trunk fields (a trunk id that is not a UUID is still refused)'
           ),
         forward_to_number: z
           .string()
@@ -355,7 +395,7 @@ export function registerNumberTools(
       annotations: WRITE_ANNOTATIONS,
     },
     async ({ idempotency_key, ...body }) =>
-      formatResponse(
+      formatPerNumberResults(
         await client.post("/v1/numbers/bulk-assign", body, undefined, {
           headers: { "Idempotency-Key": idempotency_key },
         })
@@ -367,7 +407,7 @@ export function registerNumberTools(
     {
       title: "Bulk route numbers to a trunk",
       description:
-        "Assign up to 200 HELD numbers you already own to a single voice trunk-group in one request (idempotent at the SQL level). Use after num_bulk_order to bring purchased numbers into service, or to re-home existing numbers. For per-number routing details use num_update_voice. Errors: INVALID_REQUEST, TRUNK_UNOWNED (whole-request 403).",
+        "Assign up to 200 HELD numbers you already own to a single voice trunk-group in one request (idempotent at the SQL level). Use after num_bulk_order to bring purchased numbers into service, or to re-home existing numbers. A number the trunk's number classes exclude (toll-free without TOLLFREE; geographic without INTERSTATE, INTRASTATE or LOCAL) is not routed and fails with per-number error trunk_class_mismatch (TRUNK_CLASS_MISMATCH); the rest of the batch proceeds. Read each result: every failed number is also listed in a separate block. For per-number routing details use num_update_voice. Errors: INVALID_REQUEST, TRUNK_UNOWNED (whole-request 403).",
       inputSchema: {
         tns: z
           .array(
@@ -384,7 +424,7 @@ export function registerNumberTools(
       annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
     },
     async ({ tns, trunk_id }) =>
-      formatResponse(
+      formatPerNumberResults(
         await client.post("/v1/numbers/bulk-route", { tns, trunk_id })
       )
   );
@@ -399,7 +439,7 @@ export function registerNumberTools(
         tn,
         idempotency_key: z
           .string()
-          .refine(isValidUuid, "Must be a UUID")
+          .refine(isUsableKey, KEY_MESSAGE)
           .optional()
           .describe(
             "UUID sent as the Idempotency-Key header. Omit on a first attempt: one is generated and returned in the result. If the outcome is unknown, resend with the key the earlier attempt returned and the same tn and arguments: within 24 hours of a successful release it replays that response"

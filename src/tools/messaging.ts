@@ -688,7 +688,9 @@ export function registerMessagingTools(
       formatResponse(
         await client.post(`/v1/messaging/campaigns/${id}/numbers`, {
           phone_numbers,
-        })
+        }),
+        // Per-number outcome list: never cut.
+        { maxItems: Infinity, compact: true }
       )
   );
 
@@ -712,7 +714,9 @@ export function registerMessagingTools(
       formatResponse(
         await client.delete(`/v1/messaging/campaigns/${id}/numbers`, undefined, {
           phone_numbers,
-        })
+        }),
+        // Per-number outcome list: never cut.
+        { maxItems: Infinity, compact: true }
       )
   );
 
