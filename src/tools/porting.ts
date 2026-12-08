@@ -5,11 +5,23 @@ import {
   formatResponse,
   formatBinary,
   formatOutcomeList,
+  errorResult,
+  fittingPerPage,
+  fitAdvice,
+  hasList,
   type ToolResult,
 } from "../utils/formatting.js";
+import {
+  READ_ONLY_ANNOTATIONS,
+  WRITE_ANNOTATIONS,
+  IDEMPOTENT_WRITE_ANNOTATIONS,
+  DESTRUCTIVE_ANNOTATIONS,
+} from "../annotations.js";
+import { isValidUuid, isValidTn } from "../utils/validation.js";
+import { localPagingShape, pageList, listPageShape } from "../utils/paging.js";
 
-// A port's customer_actions are short, and port_respond_action needs their
-// ids: they are always shown whole, in their own block after the rest of the
+// port_respond_action needs a port's customer_actions ids: they are always
+// shown whole, as single-line JSON in their own block after the rest of the
 // answer, so neither the 50-item list paging nor the 40,000-character cut
 // can hide them. Any other answer (an error, another shape) is formatted
 // unchanged.
@@ -42,18 +54,113 @@ function withCustomerActions(
     text:
       actions.length === 0
         ? "customer_actions: none."
-        : `customer_actions (all ${actions.length}, never cut):\n${JSON.stringify(actions, null, 2)}`,
+        : `customer_actions (all ${actions.length}, never cut):\n${JSON.stringify(actions)}`,
   });
   return result;
 }
-import {
-  READ_ONLY_ANNOTATIONS,
-  WRITE_ANNOTATIONS,
-  IDEMPOTENT_WRITE_ANNOTATIONS,
-  DESTRUCTIVE_ANNOTATIONS,
-} from "../annotations.js";
-import { isValidUuid, isValidTn } from "../utils/validation.js";
-import { localPagingShape, pageList, listPageShape } from "../utils/paging.js";
+// ---------------------------------------------------------------------------
+// port_get_request carrier_group: one carrier group alone.
+//
+// A cut list's items are shown whole, so a port with many large carrier
+// groups has no single list_per_page that shows every number. carrier_group
+// narrows the answer, in the tool, to one group (plus the request's fields
+// holding no list, that group's group_state and customer_actions), whose
+// numbers list_page and list_per_page then page on their own. A number picks
+// the group by its 1-based position in groups; a string picks the group
+// whose losing SPID (groups[].spid) it equals.
+// ---------------------------------------------------------------------------
+
+type Obj = Record<string, unknown>;
+const asObj = (v: unknown): Obj | null =>
+  typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Obj) : null;
+
+function portGroups(res: unknown): unknown[] | null {
+  const data = asObj(asObj(res)?.data);
+  return data && Array.isArray(data.groups) ? data.groups : null;
+}
+
+const groupSpid = (g: unknown): string | undefined => {
+  const spid = asObj(g)?.spid;
+  return typeof spid === "string" && spid !== "" ? spid : undefined;
+};
+
+// The 0-based index of the chosen group, or an error message.
+function pickGroup(groups: unknown[], choice: number | string): number | string {
+  if (typeof choice === "number") {
+    if (choice > groups.length) {
+      return `carrier_group ${choice} is past the last carrier group (${groups.length}).`;
+    }
+    return choice - 1;
+  }
+  const matches = groups.flatMap((g, i) => (groupSpid(g) === choice ? [i] : []));
+  if (matches.length === 1) return matches[0];
+  const listed = groups.map((g, i) => `${i + 1} (${groupSpid(g) ?? "no SPID"})`).join(", ");
+  if (matches.length === 0) {
+    return `No carrier group has losing SPID "${choice}". Carrier groups by position: ${listed}.`;
+  }
+  return `Carrier groups ${matches.map((i) => i + 1).join(", ")} share losing SPID "${choice}"; choose one by position (a number).`;
+}
+
+function groupView(res: unknown, index: number): unknown {
+  const env = asObj(res) as Obj;
+  const data = asObj(env.data) as Obj;
+  const groups = data.groups as unknown[];
+  const spid = groupSpid(groups[index]);
+  const view: Obj = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (!hasList(value)) view[key] = value;
+  }
+  view.carrier_group = {
+    position: index + 1,
+    of: groups.length,
+    spid,
+    message: `Only carrier group ${index + 1} of ${groups.length} is shown; call without carrier_group for every group.`,
+  };
+  view.groups = [groups[index]];
+  if (Array.isArray(data.group_state)) {
+    view.group_state =
+      spid === undefined
+        ? []
+        : data.group_state.filter((s) => asObj(s)?.losing_spid === spid);
+  }
+  if ("customer_actions" in data) view.customer_actions = data.customer_actions;
+  return { ...env, data: view };
+}
+
+const listPageRange = (pages: number) => (pages === 1 ? "list_page 1" : `list_page 1 to ${pages}`);
+
+// The cut note's advice without carrier_group: per run of groups that page
+// alike, the carrier_group, list_per_page and list_page values that show
+// every number.
+function groupsAdvice(res: unknown, count: number): string {
+  const runs: Array<{ from: number; to: number; fit: ReturnType<typeof fittingPerPage> }> = [];
+  for (let i = 0; i < count; i++) {
+    const fit = fittingPerPage(groupView(res, i));
+    const last = runs[runs.length - 1];
+    if (last && last.fit?.perPage === fit?.perPage && last.fit?.pages === fit?.pages) {
+      last.to = i + 1;
+    } else {
+      runs.push({ from: i + 1, to: i + 1, fit });
+    }
+  }
+  const parts = runs.map(({ from, to, fit }) => {
+    const which = from === to ? `carrier_group ${from}` : `carrier_group ${from} to ${to}`;
+    return fit
+      ? `${which} with list_per_page ${fit.perPage} and ${listPageRange(fit.pages)}`
+      : `${which}: even list_per_page 1 does not fit 40,000 characters`;
+  });
+  return runs.every((r) => r.fit)
+    ? `Every number is shown, without a cut, one carrier group at a time: ${parts.join("; ")}.`
+    : `One carrier group at a time: ${parts.join("; ")}. A group where even list_per_page 1 does not fit cannot be shown without a cut.`;
+}
+
+function groupAdvice(view: unknown, position: number): string {
+  const fit = fittingPerPage(view);
+  return fit
+    ? `With carrier_group ${position}, every number of this group is shown, without a cut, with list_per_page ${fit.perPage} and ${listPageRange(fit.pages)}.`
+    : fitAdvice(null);
+}
+
 
 const portRequestId = z
   .string()
@@ -141,14 +248,45 @@ export function registerPortingTools(
     {
       title: "Get a port-in request",
       description:
-        "Get one port-in request: the WARP mirror row, the live TNIQ project, the off-net carrier groups with their state, customer_actions (things you must answer with port_respond_action, each with its allowed_response) and resume (the earliest incomplete step). Also reconciles any ACTIVATED TNs into inventory (idempotent). Use this as the primary status view for a port; for the lighter progress snapshot use port_get_progress. customer_actions are shown whole in their own block after the JSON, never cut. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. If the output is cut at 40,000 characters, the cut note names the list_per_page and list_page range that show every number. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, CONFLICT.",
-      inputSchema: { ...listPageShape, id: portRequestId },
+        "Get one port-in request: the WARP mirror row, the live TNIQ project, the off-net carrier groups with their state, customer_actions (things you must answer with port_respond_action, each with its allowed_response) and resume (the earliest incomplete step). Also reconciles any ACTIVATED TNs into inventory (idempotent). Use this as the primary status view for a port; for the lighter progress snapshot use port_get_progress. customer_actions are shown whole in their own block after the JSON, never cut. A list inside longer than list_per_page (default 50) is cut with _meta; list_page shows the next page. carrier_group shows one carrier group alone, its numbers paged by list_page and list_per_page. If the output is cut at 40,000 characters, the cut note names the carrier_group, list_per_page and list_page values that show every number, unless one number's record alone does not fit. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, CONFLICT.",
+      inputSchema: {
+        ...listPageShape,
+        id: portRequestId,
+        carrier_group: z
+          .union([z.number().int().min(1), z.string().min(1)])
+          .optional()
+          .describe(
+            "Show one carrier group alone, its numbers paged by list_page and list_per_page: a number is its 1-based position in groups, a string its losing SPID (groups[].spid). Applied by the tool, never sent to the API."
+          ),
+      },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ id, list_page, list_per_page }) =>
-      withCustomerActions(await client.get(`/v1/porting/requests/${id}`), (r) =>
-        formatResponse(r, { listPage: list_page ?? 1, listPerPage: list_per_page })
-      )
+    async ({ id, carrier_group, list_page, list_per_page }) => {
+      const res = await client.get(`/v1/porting/requests/${id}`);
+      const groups = portGroups(res);
+      const paging = { listPage: list_page ?? 1, listPerPage: list_per_page };
+      if (carrier_group === undefined || asObj(res)?._error === true) {
+        return withCustomerActions(res, (r) =>
+          formatResponse(r, {
+            ...paging,
+            cutAdvice:
+              groups && groups.length > 0 ? () => groupsAdvice(r, groups.length) : undefined,
+          })
+        );
+      }
+      if (!groups || groups.length === 0) {
+        return errorResult("This port request has no carrier groups; call without carrier_group.");
+      }
+      const index = pickGroup(groups, carrier_group);
+      if (typeof index === "string") return errorResult(index);
+      return withCustomerActions(res, (r) => {
+        const view = groupView(r, index);
+        return formatResponse(view, {
+          ...paging,
+          cutAdvice: () => groupAdvice(view, index + 1),
+        });
+      });
+    }
   );
 
   server.registerTool(

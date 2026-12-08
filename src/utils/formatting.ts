@@ -39,6 +39,10 @@ export interface FormatOptions {
   // For tools that expose `list_per_page`: the page size for list_page,
   // 1-50 (default 50).
   listPerPage?: number;
+  // For list_page tools whose own inputs can narrow the result further:
+  // replaces the cut note's advice (which list_per_page and list_page show
+  // every item) when the output passes 40,000 characters.
+  cutAdvice?: () => string;
 }
 
 export function formatResponse(
@@ -84,7 +88,10 @@ export function formatResponse(
   }
   return {
     content: [
-      { type: "text", text: truncateText(text, listCutHint(data, shown, perPage, text)) },
+      {
+        type: "text",
+        text: truncateText(text, listCutHint(data, shown, text, options.cutAdvice)),
+      },
     ],
   };
 }
@@ -100,7 +107,7 @@ export function formatResponse(
 // 40,000-character cut only ever removes list items.
 // ---------------------------------------------------------------------------
 
-const hasList = (v: unknown): boolean =>
+export const hasList = (v: unknown): boolean =>
   Array.isArray(v) ||
   (typeof v === "object" && v !== null && Object.values(v).some(hasList));
 
@@ -159,10 +166,10 @@ function listPageCount(data: unknown, perPage: number): number {
   return 1;
 }
 
-// The largest page size at which every list_page fits the text cap, or
-// null when not even one item per list fits.
-function fittingPerPage(data: unknown, perPage: number): { perPage: number; pages: number } | null {
-  for (let k = perPage - 1; k >= 1; ) {
+// The largest page size from 1 to 50 at which every list_page fits the text
+// cap, or null when not even one item per list fits.
+export function fittingPerPage(data: unknown): { perPage: number; pages: number } | null {
+  for (let k = MAX_ITEMS; k >= 1; ) {
     const pages = listPageCount(data, k);
     let longest = 0;
     for (let p = 1; p <= pages; p++) {
@@ -170,7 +177,9 @@ function fittingPerPage(data: unknown, perPage: number): { perPage: number; page
       if (longest > MAX_TEXT_CHARS) break;
     }
     if (longest <= MAX_TEXT_CHARS) return { perPage: k, pages };
-    k = Math.min(k - 1, Math.floor((k * MAX_TEXT_CHARS) / longest));
+    // Jump by the size ratio, but always try list_per_page 1 before giving up.
+    const next = Math.min(k - 1, Math.floor((k * MAX_TEXT_CHARS) / longest));
+    k = k > 1 ? Math.max(next, 1) : 0;
   }
   return null;
 }
@@ -255,16 +264,25 @@ function locateCut(value: unknown, text: string): ListSpot | null {
   return found;
 }
 
-function listCutHint(data: unknown, shown: unknown, perPage: number, text: string): string {
+function listCutHint(
+  data: unknown,
+  shown: unknown,
+  text: string,
+  advice?: () => string
+): string {
   const spot = locateCut(shown, text);
   const where = spot
     ? `The cut falls in ${spot.path || "the top-level list"} at item ${spot.index + 1} of ${spot.total}. `
     : "";
-  const fit = fittingPerPage(data, perPage);
+  if (advice) return `${where}${advice()}`;
+  return `${where}${fitAdvice(fittingPerPage(data))}`;
+}
+
+export function fitAdvice(fit: { perPage: number; pages: number } | null): string {
   if (!fit) {
-    return `${where}Even list_per_page 1 does not fit 40,000 characters; narrow the request if the tool allows it.`;
+    return "Even list_per_page 1 does not fit 40,000 characters; narrow the request if the tool allows it.";
   }
-  return `${where}Every item of every list is shown, without a cut, with list_per_page ${fit.perPage} and list_page 1 to ${fit.pages}.`;
+  return `Every item of every list is shown, without a cut, with list_per_page ${fit.perPage} and list_page 1 to ${fit.pages}.`;
 }
 
 const DEFAULT_TRUNCATION_HINT =

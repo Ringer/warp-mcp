@@ -7,6 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "./server.js";
 import { WarpClient } from "./client.js";
 import type { Config } from "./config.js";
+import { formatResponse } from "./utils/formatting.js";
 
 const TEST_CONFIG: Config = {
   baseUrl: "https://api.warp.test",
@@ -1043,40 +1044,44 @@ describe("tools match the customer spec", () => {
     expect(out.pagination).toEqual({ page: 3, per_page: 50, total: 120, total_pages: 3 });
   });
   // Fix round 3: a port of full-size number records stays reachable.
+  // One number record in the server's field order (tniq.PortProjectDetail),
+  // printed with indentation at least 817 characters, the size the review
+  // measured: large enough to test the real 40,000-character cut.
   const portTn = (g: number, i: number) => ({
     tn: String(3035550000 + g * 1000 + i),
-    status: "VALIDATED",
-    lifecycle_status: "READY_FOR_SUBMISSION",
-    validation_status: "VALID",
-    spid: "1234",
-    losing_carrier_name: "Example Losing Carrier Incorporated",
-    lrn: "3035559999",
-    rate_center: "DENVER",
-    state: "CO",
-    ocn: "567G",
+    current_spid: "567G",
+    current_ocn: "567G",
+    current_lrn: "3035559999",
     foc_date: "2027-01-15T00:00:00Z",
-    due_date: "2027-01-15T00:00:00Z",
-    activated_at: null,
-    error_code: "",
-    error_message: "",
-    group_id: `00000000-0000-4000-8000-00000000000${g}`,
-    created_at: "2026-12-01T12:00:00Z",
-    updated_at: "2026-12-02T12:00:00Z",
+    lifecycle_state: "READY_FOR_SUBMISSION",
+    lifecycle_state_display: "Ready for submission",
+    validation_status: "INVALID",
+    validation_errors: {
+      end_user_name: "End user name does not match the CSR",
+      service_address: "Street number does not match the CSR",
+    },
+    can_activate: false,
+    locality: "DENVER",
+    state: "CO",
+    npa: "303",
+    nxx: "555",
+    account_number: "ACCT-000123456789",
+    pin: "1234",
+    btn: "3035550000",
     end_user_name: "Example End User With A Long Business Name LLC",
-    service_address: "1234 Example Street, Suite 500, Denver, CO 80202",
+    business_name: "Example End User LLC",
   });
-  // The spec's per-number record printed with indentation is about 775
-  // characters; these must be at least that large to test the real cut.
   it("the port test records are full size", () => {
-    expect(JSON.stringify({ a: [portTn(0, 0)] }, null, 2).length).toBeGreaterThanOrEqual(775);
+    expect(JSON.stringify({ a: [portTn(0, 0)] }, null, 2).length).toBeGreaterThanOrEqual(817);
   });
+  const spidOf = (g: number) => `S${String(g).padStart(3, "0")}`;
   const portAnswer = (sizes: number[]) => ({
     success: true,
     data: {
       request: { id: UUID, name: "Move", derived_status: "draft" },
       project: { id: "P1", total_tns: sizes.reduce((a, b) => a + b, 0) },
-      groups: sizes.map((n, g) => ({ spid: `12${g}4`, tns: Array.from({ length: n }, (_, i) => portTn(g, i)) })),
-      group_state: sizes.map((n, g) => ({ losing_spid: `12${g}4`, tn_count: n })),
+      groups: sizes.map((n, g) => ({ spid: spidOf(g), tns: Array.from({ length: n }, (_, i) => portTn(g, i)) })),
+      group_state: sizes.map((n, g) => ({ losing_spid: spidOf(g), tn_count: n })),
       customer_actions: [{ id: "ACT-1", code: "LOA_REJECTED", allowed_response: "UPLOAD_REPLACEMENT_DOCUMENT", group_id: "G0", tns: ["3035550000"], message: "Upload a new LOA." }],
       resume: { allowed: true, step: "submit", reason: "" },
     },
@@ -1089,39 +1094,100 @@ describe("tools match the customer spec", () => {
     const url = new URL(String(fetchMock.mock.calls[0][0]));
     expect(url.pathname).toBe(`/v1/porting/requests/${UUID}`);
     expect([...url.searchParams.keys()]).toEqual([]);
-    return (r.content as Array<{ text: string }>).map((c) => c.text);
+    return { blocks: (r.content as Array<{ text: string }>).map((c) => c.text), isError: r.isError };
   }
 
-  for (const sizes of [[30, 30], [120]]) {
-    it(`port_get_request reaches every number and every customer action (groups ${sizes.join("+")})`, async () => {
+  // Reads "carrier_group A[ to B] with list_per_page K and list_page 1[ to N]"
+  // from a cut note into one entry per group.
+  function groupAdvice(note: string): Map<number, { k: number; n: number }> {
+    const out = new Map<number, { k: number; n: number }>();
+    for (const m of note.matchAll(/carrier_group (\d+)(?: to (\d+))? with list_per_page (\d+) and list_page 1(?: to (\d+))?/g)) {
+      const a = Number(m[1]);
+      const b = m[2] ? Number(m[2]) : a;
+      for (let g = a; g <= b; g++) out.set(g, { k: Number(m[3]), n: m[4] ? Number(m[4]) : 1 });
+    }
+    return out;
+  }
+
+  const portCases: Array<[string, number[]]> = [
+    ["2 groups of 30", [30, 30]],
+    ["1 group of 120", [120]],
+    ["7 groups of 49", Array(7).fill(49)],
+    ["7 groups of 60", Array(7).fill(60)],
+    ["12 groups of 170", Array(12).fill(170)],
+    ["51 groups, one of 60", [...Array(25).fill(1), 60, ...Array(25).fill(1)]],
+  ];
+  for (const [label, sizes] of portCases) {
+    it(`port_get_request: following the cut note shows every number and the customer actions (${label})`, async () => {
       const answer = portAnswer(sizes);
-      const first = await portBlocks({}, answer);
+      const { blocks: first } = await portBlocks({}, answer);
       expect(first).toHaveLength(2);
-      expect(first[1]).toContain('"id": "ACT-1"');
-      expect(first[1]).toMatch(/^customer_actions \(all 1, never cut\):/);
+      expect(first[1]).toMatch(/^customer_actions \(all 1, never cut\):\n\[\{"id":"ACT-1"/);
       expect(first[0]).toContain("[truncated");
-      expect(first[0]).toMatch(/The cut falls in data\.groups\[\d+\]\.tns at item \d+ of \d+\./);
-      const m = first[0].match(/with list_per_page (\d+) and list_page 1 to (\d+)\./);
-      expect(m).not.toBeNull();
-      const k = Number(m![1]);
-      const n = Number(m![2]);
+      expect(first[0]).toMatch(/The cut falls in data\.groups(\[\d+\]\.tns)? at item \d+ of \d+\./);
+      expect(first[0]).not.toContain("does not fit");
+      const advice = groupAdvice(first[0]);
+      expect([...advice.keys()].sort((a, b) => a - b)).toEqual(sizes.map((_, g) => g + 1));
       const seen = new Set<string>();
-      for (let p = 1; p <= n; p++) {
-        const blocks = await portBlocks({ list_page: p, list_per_page: k }, answer);
-        expect(blocks[0]).not.toContain("[truncated");
-        expect(blocks[1]).toContain('"id": "ACT-1"');
-        const data = JSON.parse(blocks[0]).data;
-        expect(data.request.id).toBe(UUID);
-        expect(data.resume.step).toBe("submit");
-        const groups = Array.isArray(data.groups) ? data.groups : data.groups.items;
-        for (const g of groups) {
-          const tns = Array.isArray(g.tns) ? g.tns : g.tns.items;
+      for (const [g, { k, n }] of advice) {
+        for (let p = 1; p <= n; p++) {
+          const { blocks } = await portBlocks({ carrier_group: g, list_page: p, list_per_page: k }, answer);
+          expect(blocks[0], `group ${g} page ${p}`).not.toContain("[truncated");
+          expect(blocks[1]).toMatch(/^customer_actions \(all 1, never cut\):/);
+          const data = JSON.parse(blocks[0]).data;
+          expect(data.request.id).toBe(UUID);
+          expect(data.resume.step).toBe("submit");
+          expect(data.carrier_group).toMatchObject({ position: g, of: sizes.length, spid: spidOf(g - 1) });
+          expect(data.groups).toHaveLength(1);
+          expect(data.groups[0].spid).toBe(spidOf(g - 1));
+          expect(data.group_state).toEqual([{ losing_spid: spidOf(g - 1), tn_count: sizes[g - 1] }]);
+          const tns = Array.isArray(data.groups[0].tns) ? data.groups[0].tns : data.groups[0].tns.items;
           for (const t of tns) seen.add(t.tn);
         }
       }
-      expect(seen.size).toBe(sizes.reduce((a, b) => a + b, 0));
+      const all = sizes.flatMap((n, g) => Array.from({ length: n }, (_, i) => portTn(g, i).tn));
+      expect(seen.size).toBe(all.length);
+      for (const tn of all) expect(seen.has(tn)).toBe(true);
     });
   }
+
+  it("port_get_request carrier_group picks a group by position or losing SPID and is never sent", async () => {
+    const answer = portAnswer([3, 4, 5]);
+    const byPos = await portBlocks({ carrier_group: 2 }, answer);
+    const bySpid = await portBlocks({ carrier_group: spidOf(1) }, answer);
+    expect(bySpid.blocks).toEqual(byPos.blocks);
+    const data = JSON.parse(byPos.blocks[0]).data;
+    expect(data.groups).toHaveLength(1);
+    expect(data.groups[0].tns).toHaveLength(4);
+    expect(data.project.id).toBe("P1");
+    expect(data.customer_actions).toBe("All 1 are in the next block, never cut.");
+    const past = await portBlocks({ carrier_group: 4 }, answer);
+    expect(past.isError).toBe(true);
+    expect(past.blocks[0]).toContain("carrier_group 4 is past the last carrier group (3)");
+    const none = await portBlocks({ carrier_group: "XXXX" }, answer);
+    expect(none.isError).toBe(true);
+    expect(none.blocks[0]).toContain('No carrier group has losing SPID "XXXX"');
+    await refused("port_get_request", { id: UUID, carrier_group: 0 });
+  });
+
+  it("a cut note searches every list_per_page from 1 to 50, not only below the caller's", () => {
+    const data = { data: { groups: Array.from({ length: 6 }, (_, g) => ({ spid: spidOf(g), tns: Array.from({ length: 60 }, (_, i) => portTn(g, i)) })) } };
+    const first = formatResponse(data, { listPage: 1, listPerPage: 3 }).content[0] as { text: string };
+    expect(first.text).toContain("[truncated");
+    const m = first.text.match(/with list_per_page (\d+) and list_page 1 to (\d+)\./);
+    expect(m).not.toBeNull();
+    expect(Number(m![1])).toBeGreaterThan(3);
+    const seen = new Set<string>();
+    for (let p = 1; p <= Number(m![2]); p++) {
+      const text = (formatResponse(data, { listPage: p, listPerPage: Number(m![1]) }).content[0] as { text: string }).text;
+      expect(text).not.toContain("[truncated");
+      const groups = JSON.parse(text).data.groups;
+      for (const g of Array.isArray(groups) ? groups : groups.items) {
+        for (const t of Array.isArray(g.tns) ? g.tns : g.tns.items) seen.add(t.tn);
+      }
+    }
+    expect(seen.size).toBe(360);
+  });
 
   it("port_submit_request and port_respond_action show customer_actions whole in their own block", async () => {
     const actions = Array.from({ length: 3 }, (_, i) => ({ id: `ACT-${i}`, code: "C", allowed_response: "ACKNOWLEDGE", tns: Array.from({ length: 120 }, (_, j) => String(3035550000 + j)) }));
@@ -1135,8 +1201,9 @@ describe("tools match the customer spec", () => {
       const blocks = (r.content as Array<{ text: string }>).map((c) => c.text);
       expect(blocks, name).toHaveLength(2);
       expect(JSON.parse(blocks[0]).data.customer_actions, name).toBe("All 3 are in the next block, never cut.");
-      const shown = JSON.parse(blocks[1].slice(blocks[1].indexOf("\n") + 1));
-      expect(shown, name).toEqual(actions);
+      const body = blocks[1].slice(blocks[1].indexOf("\n") + 1);
+      expect(body, name).not.toContain("\n");
+      expect(JSON.parse(body), name).toEqual(actions);
     }
   });
 

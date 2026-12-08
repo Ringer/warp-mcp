@@ -94,8 +94,11 @@ Instead of running the package locally, connect directly to
 
 - **Desktop connectors (claude.ai, ChatGPT):** add a custom connector with that URL
   and sign in with your WARP account when prompted (OAuth 2.1) — grants your
-  customer-scoped permissions (excluding admin surfaces, Buzz, and API-key
-  management — those stay in the portal).
+  customer-scoped permissions (excluding admin surfaces, Buzz, API-key
+  management, and payments: `bill_pay`, `bill_update_auto_recharge`,
+  `bill_set_default_payment_method` and `bill_remove_payment_method` need
+  `billing:write`, which an OAuth grant never carries; use an API key given
+  `billing:write` for those).
 - **Developer / CLI clients:** use a bearer `rk_` key:
 
 ```bash

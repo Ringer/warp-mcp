@@ -93,7 +93,7 @@ export const listPerPageInput = z
   .max(LOCAL_PAGE_CAP)
   .optional()
   .describe(
-    "Items per page for list_page, 1-50 (default 50). Use a smaller value when the output is cut at 40,000 characters; the cut note names the value that fits."
+    "Items per page for list_page, 1-50 (default 50). Use a smaller value when the output is cut at 40,000 characters; the cut note names the values that fit, or says that none does."
   );
 
 export const listPageShape = { list_page: listPageInput, list_per_page: listPerPageInput };
