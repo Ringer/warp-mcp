@@ -361,6 +361,105 @@ describe("warp-mcp server", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("num_bulk_order sends the spec's bulk-assign body shape", async () => {
+    const key = "0b9a8c7d-6e5f-4a3b-9c1d-2e3f4a5b6c7d";
+    const trunkA = "11111111-2222-4333-8444-555555555555";
+    const trunkB = "66666666-7777-4888-9999-aaaaaaaaaaaa";
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: { total: 2, succeeded: 2, failed: 0, results: [] },
+      })
+    );
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    const result = await client.callTool({
+      name: "num_bulk_order",
+      arguments: {
+        idempotency_key: key,
+        tns: ["3035551234", "3035555678"],
+        default_trunk_id: trunkA,
+        per_tn_overrides: { "3035555678": trunkB },
+        tn_metadata: {
+          "3035551234": { locality: "DENVER", state: "CO" },
+        },
+        provider_by_tn: { "3035551234": "TNIQ", "3035555678": "INTELIQUENT" },
+        note: "q4 expansion",
+        cnam_enabled: true,
+        cnam_display_name: "ACME SUPPORT",
+        campaign_id: "CABC123",
+        routing_type: "trunk",
+      },
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(new URL(String(url)).pathname).toBe("/v1/numbers/bulk-assign");
+    expect(init.headers["Idempotency-Key"]).toBe(key);
+    expect(JSON.parse(init.body)).toEqual({
+      tns: ["3035551234", "3035555678"],
+      default_trunk_id: trunkA,
+      per_tn_overrides: { "3035555678": trunkB },
+      tn_metadata: { "3035551234": { locality: "DENVER", state: "CO" } },
+      provider_by_tn: { "3035551234": "TNIQ", "3035555678": "INTELIQUENT" },
+      note: "q4 expansion",
+      cnam_enabled: true,
+      cnam_display_name: "ACME SUPPORT",
+      campaign_id: "CABC123",
+      routing_type: "trunk",
+    });
+  });
+
+  it("num_bulk_order sends forward routing inputs", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ success: true, data: {} }));
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+
+    await client.callTool({
+      name: "num_bulk_order",
+      arguments: {
+        idempotency_key: "0b9a8c7d-6e5f-4a3b-9c1d-2e3f4a5b6c7d",
+        tns: ["3035551234"],
+        routing_type: "forward",
+        forward_to_number: "+13035550000",
+        forward_preserve_ani: false,
+      },
+    });
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      tns: ["3035551234"],
+      routing_type: "forward",
+      forward_to_number: "+13035550000",
+      forward_preserve_ani: false,
+    });
+  });
+
+  it("num_bulk_order rejects inputs outside the spec without calling the API", async () => {
+    const client = await connectedClient(new WarpClient(TEST_CONFIG));
+    const base = {
+      idempotency_key: "0b9a8c7d-6e5f-4a3b-9c1d-2e3f4a5b6c7d",
+      tns: ["3035551234"],
+    };
+
+    for (const extra of [
+      // per_tn_overrides values are trunk-group UUIDs, not objects
+      { per_tn_overrides: { "3035551234": { friendly_name: "x" } } },
+      // tn_metadata is per TN {locality, state}
+      { tn_metadata: { friendly_name: "x" } },
+      // voicemail is not available
+      { routing_type: "voicemail" },
+      { provider_by_tn: { "3035551234": "OTHER" } },
+      { cnam_display_name: "THIS NAME IS TOO LONG" },
+    ]) {
+      const result = await client.callTool({
+        name: "num_bulk_order",
+        arguments: { ...base, ...extra },
+      });
+      expect(result.isError, JSON.stringify(extra)).toBe(true);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("names the purchase outcome codes in the num_order / num_bulk_order descriptions", async () => {
     const client = await connectedClient(new WarpClient(TEST_CONFIG));
     const { tools } = await client.listTools();

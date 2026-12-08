@@ -250,13 +250,13 @@ export function registerNumberTools(
     {
       title: "Bulk order (assign) numbers",
       description:
-        "Procure and assign up to 200 telephone numbers in one idempotent batch. THIS COSTS MONEY — each number incurs purchase and recurring charges, so confirm the list with the user first. Requires a UUID idempotency key (sent as the Idempotency-Key header and reused as procurement_request_id). After an interrupted request (a dropped connection or a gateway timeout), resend the same body with the same key: numbers already bought under that key are reported ok without being bought again. A different key is a new batch. Per-TN failures do not abort the batch — always read each result's status and error. Per-number error values: already_owned (already on your account, bought under another request; not bought again), already_reserved (held elsewhere, not on your account), unconfirmed (bought, but WARP could not confirm it on your account; it was kept, not given back, so check your numbers with num_list before ordering it again), mirror_write_failed (bought but could not be recorded, and was given back), not_returned (bought, could not be recorded, and giving it back failed too: it is not on your account but may still be held for you upstream; support reconciles it, and you are only billed for numbers on your account). Find candidates with num_search; for a single number use num_order; to route many held numbers to a trunk use num_bulk_route. Errors: INVALID_REQUEST, MISSING_IDEMPOTENCY_KEY, INVALID_IDEMPOTENCY_KEY, TRUNK_UNOWNED (whole-request 403 on default_trunk_id), TRUNK_CLASS_MISMATCH (whole-request 409: a number would be routed to a trunk whose number classes exclude it; nothing is procured), IDEMPOTENCY_IN_PROGRESS (409: the same Idempotency-Key is still running; retry shortly with the same key and the finished result replays).",
+        "Procure and assign up to 200 telephone numbers in one idempotent batch. THIS COSTS MONEY — each number incurs purchase and recurring charges, so confirm the list with the user first. Requires a UUID idempotency key (sent as the Idempotency-Key header and reused as procurement_request_id). After an interrupted request (a dropped connection or a gateway timeout), resend the same body with the same key: numbers already bought under that key are reported ok without being bought again. A different key is a new batch. Per-TN failures do not abort the batch — always read each result's status and error. Per-number error values: already_owned (already on your account, bought under another request; not bought again), already_reserved (held elsewhere, not on your account), unconfirmed (bought, but WARP could not confirm it on your account; it was kept, not given back, so check your numbers with num_list before ordering it again), mirror_write_failed (bought but could not be recorded, and was given back), not_returned (bought, could not be recorded, and giving it back failed too: it is not on your account but may still be held for you upstream; support reconciles it, and you are only billed for numbers on your account). Provider sourcing (TNIQ vs Inteliquent) follows how each number was found in num_search (pass it in provider_by_tn); a mixed list is fine. Optional extras (cnam_enabled, cnam_display_name, campaign_id) apply per successfully assigned TN, best-effort: outcomes land in each result's extras map (keys cnam_dip / cnam_listing / campaign) and never fail the batch. Optional batch voice routing: routing_type trunk | forward | reject. Find candidates with num_search; for a single number use num_order; to route many held numbers to a trunk use num_bulk_route. Errors: INVALID_REQUEST, MISSING_IDEMPOTENCY_KEY, INVALID_IDEMPOTENCY_KEY, TRUNK_UNOWNED (whole-request 403 on default_trunk_id), TRUNK_CLASS_MISMATCH (whole-request 409: a number would be routed to a trunk whose number classes exclude it; nothing is procured), IDEMPOTENCY_IN_PROGRESS (409: the same Idempotency-Key is still running; retry shortly with the same key and the finished result replays).",
       inputSchema: {
         idempotency_key: z
           .string()
           .refine(isValidUuid, "Must be a UUID")
           .describe(
-            "UUID idempotency key for the batch (sent as the Idempotency-Key header; reuse it to retry the same batch safely)"
+            "UUID idempotency key for the batch (sent as the Idempotency-Key header and reused as procurement_request_id; resend the same body with the same key to retry the batch safely)"
           ),
         tns: z
           .array(
@@ -270,48 +270,84 @@ export function registerNumberTools(
           .string()
           .optional()
           .describe(
-            "Trunk-group UUID to route all assigned numbers to (403 TRUNK_UNOWNED if not yours)"
+            "Trunk-group UUID to route all assigned numbers to (whole-request 403 TRUNK_UNOWNED if not yours)"
+          ),
+        per_tn_overrides: z
+          .record(
+            z.string(),
+            z.string().refine(isValidUuid, "Must be a trunk-group UUID")
+          )
+          .optional()
+          .describe(
+            "Map of TN -> trunk-group UUID, routing that TN to this trunk instead of default_trunk_id (a trunk that is not yours fails that TN with trunk_unowned). Keys are the same TN strings as in tns"
+          ),
+        tn_metadata: z
+          .record(
+            z.string(),
+            z.object({
+              locality: z.string().optional(),
+              state: z.string().optional(),
+            })
+          )
+          .optional()
+          .describe(
+            "Map of TN -> that number's optional { locality, state } metadata (e.g. from num_search results)"
+          ),
+        provider_by_tn: z
+          .record(z.string(), z.enum(["TNIQ", "INTELIQUENT"]))
+          .optional()
+          .describe(
+            'Map of TN -> the DID provider that should fulfill it ("TNIQ" | "INTELIQUENT"); missing entries default to TNIQ. Copy each number\'s provider from its num_search result: a wrong provider does not have that TN in its inventory, so that TN fails rather than being bought elsewhere'
           ),
         note: z
           .string()
           .optional()
           .describe("Free-text note recorded on the procurement request"),
-        tn_metadata: z
-          .record(z.string(), z.unknown())
+        cnam_enabled: z
+          .boolean()
           .optional()
           .describe(
-            "Metadata applied to every TN in the batch (e.g. friendly_name, description fields)"
+            "Turn on the inbound caller-name dip on every assigned TN (requires the TN to be routed to a trunk; trunkless TNs report skipped_no_trunk in extras.cnam_dip). Best-effort: never fails the batch"
           ),
-        per_tn_overrides: z
-          .record(z.string(), z.unknown())
+        cnam_display_name: z
+          .string()
+          .max(15)
           .optional()
           .describe(
-            "Map of TN -> per-number override object, overriding tn_metadata/default_trunk_id for that TN"
+            "One outbound CNAM listing name (≤15 chars A–Z, 0–9, spaces; DIDs only) set on every TN in the batch. Best-effort, queued as a number operation: outcome in extras.cnam_listing, progress via the returned cnam_listing_operation_id"
+          ),
+        campaign_id: z
+          .string()
+          .optional()
+          .describe(
+            "10DLC messaging campaign to attach all assigned TNs to; each number is pending until carrier setup is confirmed, usually minutes. Best-effort: outcome in extras.campaign, never fails the batch"
+          ),
+        routing_type: z
+          .enum(["trunk", "forward", "reject"])
+          .optional()
+          .describe(
+            "Batch-level voice routing: trunk (default when trunk fields are present; needs default_trunk_id or per_tn_overrides), forward (needs forward_to_number), or reject. Forward and reject ignore trunk fields. Voicemail is not yet available"
+          ),
+        forward_to_number: z
+          .string()
+          .optional()
+          .describe(
+            "Forward destination for routing_type forward: +1XXXXXXXXXX or a sip: URI"
+          ),
+        forward_preserve_ani: z
+          .boolean()
+          .optional()
+          .describe(
+            "For routing_type forward: keep the original caller's number on the forwarded call (WARP defaults to true)"
           ),
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    async ({
-      idempotency_key,
-      tns,
-      default_trunk_id,
-      note,
-      tn_metadata,
-      per_tn_overrides,
-    }) =>
+    async ({ idempotency_key, ...body }) =>
       formatResponse(
-        await client.post(
-          "/v1/numbers/bulk-assign",
-          {
-            tns,
-            default_trunk_id,
-            note,
-            tn_metadata,
-            per_tn_overrides,
-          },
-          undefined,
-          { headers: { "Idempotency-Key": idempotency_key } }
-        )
+        await client.post("/v1/numbers/bulk-assign", body, undefined, {
+          headers: { "Idempotency-Key": idempotency_key },
+        })
       )
   );
 
