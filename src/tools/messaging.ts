@@ -278,7 +278,7 @@ export function registerMessagingTools(
     {
       title: "Get a message",
       description:
-        "Get a single SMS/MMS message by its WARP message UUID, including delivery status (queued, sent, delivered, undeliverable or failed) and error_code. Use after msg_send or msg_list. Errors: INVALID_ID (400); NOT_FOUND (404); INTERNAL_ERROR (500).",
+        "Get a single SMS/MMS message by its WARP message UUID, including delivery status (queued, sent, delivered, undeliverable or failed) and error_code. Use after msg_send or msg_list. Errors: INVALID_ID (400); NO_ACTIVE_CUSTOMER (403); NOT_FOUND (404); INTERNAL_ERROR (500).",
       inputSchema: {
         id: z
           .string()
@@ -310,7 +310,7 @@ export function registerMessagingTools(
     "msg_list_brands",
     {
       title: "List 10DLC brands",
-      description: `List the 10DLC brands your account holds or shares (snake_case TCR brand objects in data.items, paged: page default 1, per_page default 20, max 100). A brand is step 1 of the 10DLC flow (brand, then campaign, then numbers); use this to find an existing brand before creating campaigns. ${SHARING_NOTE}`,
+      description: `List the 10DLC brands your account holds or shares (snake_case TCR brand objects in data.items, paged: page default 1, per_page default 20, max 100). A brand is step 1 of the 10DLC flow (brand, then campaign, then numbers); use this to find an existing brand before creating campaigns. ${SHARING_NOTE} Errors: TNIQ_ERROR (502).`,
       inputSchema: { page, per_page: perPage },
       annotations: READ_ONLY_ANNOTATIONS,
     },

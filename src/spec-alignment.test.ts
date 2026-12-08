@@ -664,4 +664,104 @@ describe("tools match the customer spec", () => {
       expect(r.query, name).toEqual(query);
     }
   });
+  // -------------------------------------------------------------------
+  // Porting
+  // -------------------------------------------------------------------
+
+  it("port_respond_action posts the action response, with any subset of the fields", async () => {
+    const sent = await call("port_respond_action", {
+      id: UUID,
+      action_id: UUID2,
+      response_type: "UPDATE_FIELDS",
+      fields: { accountNumber: "12345" },
+    });
+    expect(sent.method).toBe("POST");
+    expect(sent.path).toBe(`/v1/porting/requests/${UUID}/actions/${UUID2}/respond`);
+    expect(sent.body).toEqual({ response_type: "UPDATE_FIELDS", fields: { accountNumber: "12345" } });
+    fetchMock.mockReset();
+    const bad = await client.callTool({
+      name: "port_respond_action",
+      arguments: { id: UUID, action_id: UUID2, response_type: "UPDATE_FIELDS", fields: { email: "x" } },
+    });
+    expect(bad.isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("port_cancel_request sends tns only when given", async () => {
+    const whole = await call("port_cancel_request", { id: UUID });
+    expect(whole.path).toBe(`/v1/porting/requests/${UUID}/cancel`);
+    expect(whole.body).toBeUndefined();
+    fetchMock.mockReset();
+    const subset = await call("port_cancel_request", { id: UUID, tns: ["3035551234"] });
+    expect(subset.body).toEqual({ tns: ["3035551234"] });
+  });
+
+  it("port_set_group_details requires the spec's fields and sends losing_carrier_name", async () => {
+    const r = await client.callTool({
+      name: "port_set_group_details",
+      arguments: { id: UUID, spid: "1234", btn: "3035551234" },
+    });
+    expect(r.isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const body = {
+      btn: "3035551234",
+      business_name: "Acme",
+      end_user_name: "Acme",
+      service_address: "123 Main St, Denver, CO 80202",
+      losing_carrier_name: "Old Telco",
+    };
+    const sent = await call("port_set_group_details", { id: UUID, spid: "1234", ...body });
+    expect(sent.method).toBe("PUT");
+    expect(sent.path).toBe(`/v1/porting/requests/${UUID}/groups/1234/details`);
+    expect(sent.body).toEqual(body);
+  });
+
+  it("port_upload_document no longer takes LOA, which has its own route", async () => {
+    const r = await client.callTool({
+      name: "port_upload_document",
+      arguments: { id: UUID, doc_type: "LOA", file_path: "/tmp/x.pdf" },
+    });
+    expect(r.isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("port_download_document returns the file as an embedded resource", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(new Uint8Array([37, 80, 68, 70]), {
+        status: 200,
+        headers: { "Content-Type": "application/pdf" },
+      })
+    );
+    const r = await client.callTool({
+      name: "port_download_document",
+      arguments: { id: UUID, doc_id: "doc-1" },
+    });
+    const content = r.content as Array<{ type: string; resource?: { mimeType: string; blob: string } }>;
+    const res = content.find((c) => c.type === "resource");
+    expect(res?.resource?.mimeType).toBe("application/pdf");
+    expect(res?.resource?.blob).toBe(Buffer.from("%PDF").toString("base64"));
+  });
+  it("port_upload_loa posts the file with signer_name and signed_at", async () => {
+    const { mkdtempSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const file = join(mkdtempSync(join(tmpdir(), "warp-mcp-")), "loa.pdf");
+    writeFileSync(file, "%PDF");
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ success: true, data: { id: "d" } }), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    await client.callTool({
+      name: "port_upload_loa",
+      arguments: { id: UUID, spid: "1234", file_path: file, signer_name: "Pat Doe", signed_at: "2026-12-08T15:04:05Z" },
+    });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(new URL(url).pathname).toBe(`/v1/porting/requests/${UUID}/groups/1234/loa/upload`);
+    const form = init.body as FormData;
+    expect(form.get("signer_name")).toBe("Pat Doe");
+    expect(form.get("signed_at")).toBe("2026-12-08T15:04:05Z");
+    expect((form.get("file") as File).name).toBe("loa.pdf");
+  });
 });
