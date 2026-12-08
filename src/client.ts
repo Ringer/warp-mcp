@@ -6,6 +6,12 @@ export type QueryParams = Record<
   string | number | boolean | undefined
 >;
 
+export interface BinaryBody {
+  _binary: true;
+  contentType: string;
+  bytes: Uint8Array;
+}
+
 export class WarpClient {
   private baseUrl: string;
   private apiToken: string | null;
@@ -94,6 +100,59 @@ export class WarpClient {
           }
         : {}),
     });
+  }
+
+  // Binary download (PDFs, port documents). Success returns the bytes with
+  // their Content-Type; a failure answers JSON and comes back as the same
+  // { _error, status, message, body } object every other method returns.
+  async getBinary(
+    path: string,
+    params?: QueryParams
+  ): Promise<BinaryBody | unknown> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      const response = await fetch(this.buildUrl(path, params), {
+        method: "GET",
+        signal: controller.signal,
+        headers: {
+          ...this.authHeaders(),
+          Accept: "*/*",
+          "User-Agent": `warp-mcp/${VERSION}`,
+        },
+      });
+      if (!response.ok) {
+        const text = await response.text();
+        return {
+          _error: true,
+          status: response.status,
+          message: this.describeHttpError(response.status),
+          body: this.tryParseJson(text),
+        };
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      return {
+        _binary: true,
+        contentType:
+          response.headers.get("Content-Type") ?? "application/octet-stream",
+        bytes,
+      } satisfies BinaryBody;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return {
+          _error: true,
+          status: 0,
+          message: `Request timed out after ${this.timeoutMs}ms`,
+        };
+      }
+      return {
+        _error: true,
+        status: 0,
+        message: `Network error: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   private buildUrl(path: string, params?: QueryParams): string {

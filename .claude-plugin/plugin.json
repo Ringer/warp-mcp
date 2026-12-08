@@ -1,6 +1,6 @@
 {
   "name": "warp",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "MCP server for the Ringer WARP platform — SIP trunking, numbers, porting, messaging, billing, and CDR analytics",
   "author": {
     "name": "Ringer",

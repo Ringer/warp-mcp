@@ -4,6 +4,7 @@ import type { WarpClient } from "../client.js";
 import { formatResponse, errorResult } from "../utils/formatting.js";
 import { READ_ONLY_ANNOTATIONS } from "../annotations.js";
 import { isValidDate, isValidUuid } from "../utils/validation.js";
+import { localPagingShape, pageList } from "../utils/paging.js";
 
 // formatResponse truncates any array over 50 items, while next_cursor advances
 // past the WHOLE page the server built. A larger limit would therefore show the
@@ -77,11 +78,11 @@ const disposition = z
 const ani = z
   .string()
   .optional()
-  .describe("Filter by ANI (calling number)");
+  .describe("Filter by ANI (calling number); matches a substring");
 const dni = z
   .string()
   .optional()
-  .describe("Filter by DNI (called number)");
+  .describe("Filter by DNI (called number); matches a substring");
 
 export function registerAnalyticsTools(
   server: McpServer,
@@ -92,7 +93,7 @@ export function registerAnalyticsTools(
     {
       title: "List call detail records",
       description:
-        "List call detail records (CDRs) for a date range with optional filters, newest first. Use to investigate specific calls, verify traffic, or debug call failures. Pagination is cursor-based: pass the previous response's next_cursor back as cursor to get the following page, and stop when has_more is false. There is no page number and no total count — an exact total over the CDR store is not affordable at platform volume. For aggregate metrics use cdr_get_statistics; for chart data use cdr_get_trends. Returns up to 50 records per page — pass next_cursor to continue; the WARP API itself accepts up to 1000 for direct callers. Errors: INVALID_DATE, INVALID_CURSOR (a bad cursor is a hard error, never a silent restart), CDR_QUERY_FAILED.",
+        "List call detail records (CDRs) for a date range with optional filters, newest first. Use to investigate specific calls, verify traffic, or debug call failures. Pagination is cursor-based: pass the previous response's next_cursor back as cursor, and stop when has_more is false. There is no page number and no total count (use cdr_get_statistics for totals, cdr_get_trends for chart data). Up to 50 records per page; the WARP API itself accepts up to 1000 for direct callers. ani and dni match substrings. A call appears within seconds of ending, but billed_seconds and total_charge read 0 until it is rated, normally within minutes. trunk_id / trunk_name are your own trunk; wholesale vendor and margin fields are never included. Errors: INVALID_DATE, INVALID_CURSOR (a bad cursor is a hard error, never a silent restart), CDR_QUERY_TOO_BROAD (422: the search would read too much data; narrow the date range), CDR_QUERY_FAILED.",
       inputSchema: {
         start_date: startDate,
         end_date: endDate,
@@ -147,7 +148,7 @@ export function registerAnalyticsTools(
     {
       title: "Export CDRs as CSV",
       description:
-        "Start an asynchronous CSV export of call detail records for a date range and wait for the download link. The export runs server-side (capped at 500,000 rows; a capped file ends with a TRUNCATED marker line) and the tool returns a signed download URL valid 24h — it never returns CSV text, so hand the URL to the user rather than trying to read it. Use only when the user explicitly wants a file; for browsing or analysis use cdr_get_details / cdr_get_statistics. This tool polls for up to 45s; if the job is still running it returns its job_id — call the tool again with that job_id (filters are ignored then) to resume waiting on the same export instead of starting a new one. Errors: INVALID_DATE, NO_ACTIVE_CUSTOMER, NOT_FOUND (unknown or foreign job_id), CDR_EXPORT_FAILED, EXPORT_TIMEOUT, CDR_EXPORT_UNAVAILABLE.",
+        "Start an asynchronous CSV export of call detail records for a date range and wait for the download link. The export runs server-side and the tool returns a signed download URL valid 24h; it never returns CSV text, so hand the URL to the user. An export spans at most 93 days, and at most 3 exports per account may be pending or running at once. A file ending with a TRUNCATED marker line was capped: narrow the date range or filters. Use only when the user wants a file; for browsing or analysis use cdr_get_details / cdr_get_statistics. This tool polls for up to 45s; if the job is still running it returns its job_id: call the tool again with that job_id (filters are ignored then) to keep waiting on the same export, and again on a done job for a fresh 24h link. Errors: INVALID_DATE, VALIDATION_ERROR, NO_ACTIVE_CUSTOMER, RATE_LIMITED (3 exports already running), INVALID_ID, NOT_FOUND (unknown or another account's job_id), CDR_EXPORT_FAILED, EXPORT_TIMEOUT, CDR_EXPORT_UNAVAILABLE.",
       inputSchema: {
         start_date: startDate,
         end_date: endDate,
@@ -244,7 +245,7 @@ export function registerAnalyticsTools(
     {
       title: "Get call statistics",
       description:
-        "Get aggregated CDR metrics (totals, durations, dispositions) for a date range. Use for summary questions like 'how many calls last week' or ASR/ACD analysis. For individual calls use cdr_get_details.",
+        "Get aggregated CDR metrics for a date range: total, answered, inbound and outbound calls, minutes, ASR, ACD, total_charge, and disposition and call-type breakdowns. quality (average MOS, packet loss, jitter, PDD and sample count) is present only when the server reads the CDR rollup; otherwise it is omitted. Wholesale cost and margin are never included. Use for summary questions like 'how many calls last week'; for individual calls use cdr_get_details. Errors: INVALID_DATE, CDR_QUERY_FAILED.",
       inputSchema: {
         start_date: startDate,
         end_date: endDate,
@@ -267,8 +268,9 @@ export function registerAnalyticsTools(
     {
       title: "Get call trend data",
       description:
-        "Get time-bucketed CDR aggregates for a date range, suitable for charts and spotting traffic patterns over time. Choose hour granularity for a single day, day for weeks, week for months.",
+        "Get time-bucketed CDR aggregates for a date range, suitable for charts and spotting traffic patterns over time. Choose hour granularity for a single day, day for weeks, week for months. Wholesale margin is never included. Paged by the tool: page and per_page (up to 50); pagination gives total and total_pages. Errors: INVALID_DATE, INVALID_GRANULARITY, CDR_QUERY_FAILED.",
       inputSchema: {
+        ...localPagingShape,
         start_date: startDate,
         end_date: endDate,
         tz_offset_minutes: tzOffset,
@@ -281,24 +283,12 @@ export function registerAnalyticsTools(
     },
     async (args) =>
       formatResponse(
-        await client.get("/v1/cdr/trends", {
+        pageList(await client.get("/v1/cdr/trends", {
           start_date: args.start_date,
           end_date: args.end_date,
           tz_offset_minutes: args.tz_offset_minutes,
           granularity: args.granularity,
-        })
+        }), args.page, args.per_page)
       )
-  );
-
-  server.registerTool(
-    "cdr_get_dashboard_stats",
-    {
-      title: "Get dashboard statistics",
-      description:
-        "Get the key dashboard metrics (counts, revenue, growth) scoped to your accessible customers. Use for a quick account health overview rather than detailed CDR analysis.",
-      inputSchema: {},
-      annotations: READ_ONLY_ANNOTATIONS,
-    },
-    async () => formatResponse(await client.get("/v1/dashboard/stats"))
   );
 }

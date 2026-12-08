@@ -2,7 +2,7 @@
 
 MCP server for the [Ringer WARP platform](https://warp.ringer.tel) — SIP trunking, phone numbers, porting, messaging/10DLC, billing, and CDR analytics.
 
-Gives AI agents (Claude, Cursor, Copilot, Codex, ChatGPT) full access to the WARP Customer API: 135 tools covering trunk provisioning, number search and ordering, port-in lifecycle, 10DLC brand/campaign registration, SMS sending, invoices, and call-detail analytics.
+Gives AI agents (Claude, Cursor, Copilot, Codex, ChatGPT) full access to the WARP Customer API: 169 tools covering trunk provisioning, number search, ordering and bulk changes, port-in lifecycle, 10DLC brand/campaign registration and number readiness, SMS sending, invoices and card payments, and call-detail analytics.
 
 ## Quick Start
 
@@ -51,7 +51,10 @@ No local install needed — connect straight to `https://mcp.warp.ringer.tel/` (
 **Desktop connectors (claude.ai, ChatGPT):** add a custom connector with that URL and
 sign in with your WARP account when prompted — the hosted endpoint authenticates via
 OAuth 2.1 and grants your customer-scoped permissions (excluding admin surfaces, Buzz,
-and API-key management — those stay in the portal).
+API-key management and billing changes). Paying, auto-recharge changes and saved-card
+changes (`bill_pay`, `bill_update_auto_recharge`, `bill_set_default_payment_method`,
+`bill_remove_payment_method`) need `billing:write`, which OAuth grants never carry: use an
+API key given `billing:write` for those.
 
 **Developer / CLI clients:** authenticate with a bearer `rk_` key instead:
 
@@ -79,12 +82,13 @@ Keys are minted in the [WARP portal](https://app.warp.ringer.tel) under **Settin
 | Prefix | Group | Tools | What it does |
 |---|---|---:|---|
 | `trunk_` | SIP Trunks | 24 | Trunk CRUD, SIP credentials, endpoints, IP ACLs, registrations |
-| `port_` | Porting | 33 | Port-in requests end to end: draft → validate → submit → activate, documents, TIN compliance |
-| `msg_` | Messaging | 33 | Send SMS, message history, 10DLC brands/campaigns, number enrollment, TCR reference data |
-| `num_` | Numbers | 15 | Search, order, release DIDs; per-TN voice/SMS config; port-out PINs |
-| `team_` | Team | 9 | Members and RBAC roles |
-| `bill_` | Billing | 5 | Balance, ledger, invoices (JSON + HTML) |
-| `cdr_` | Analytics | 5 | Call detail records, statistics, trends, CSV export |
+| `port_` | Porting | 35 | Port-in requests end to end: preview, draft, validate, submit, customer actions, activate; documents and LOAs; on-net transfers; TIN compliance |
+| `msg_` | Messaging | 40 | Send SMS, message history, 10DLC brands/campaigns, shared records (access requests, claims, unlink), number attachment and readiness, reference data |
+| `num_` | Numbers | 16 | Search, price, order and release numbers; bulk order and route; per-TN voice/SMS config; port-out PINs |
+| `num_op_` | Number operations | 10 | Bulk changes to owned numbers (caller name, lookup, routing, release): preview, submit, progress, per-number results, inline edits |
+| `team_` | Team | 12 | Members, invitations, RBAC roles, HubSpot contacts |
+| `bill_` | Billing | 17 | Balance, ledger and statement, invoices (JSON, HTML, PDF), card payments and receipts, saved cards, auto-recharge |
+| `cdr_` | Analytics | 4 | Call detail records, statistics, trends, CSV export |
 | `acct_` / `net_` / `key_` | Account | 10 | Capacity, utilization, scopes, WARP network IPs, API-key audit |
 | `warp_status` | Diagnostics | 1 | Config + connectivity check |
 
