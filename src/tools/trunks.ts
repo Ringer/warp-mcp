@@ -30,12 +30,102 @@ const endpointId = z
   .int()
   .describe("Endpoint ID (integer, find it with trunk_list_endpoints)");
 
+// CustomerTrunkSIPConfig, exactly the published keys. A vendor-only key
+// (the dialing keys) is refused by the API with INVALID_PAYLOAD, so the tool
+// refuses unknown keys before sending.
 const sipConfig = z
-  .record(z.string(), z.unknown())
+  .object({
+    codecs: z
+      .array(z.string())
+      .optional()
+      .describe("Codecs, ordered preference list, e.g. [\"PCMU\", \"PCMA\"]"),
+    dtmf_mode: z
+      .string()
+      .optional()
+      .describe("rfc2833 or inband; empty inherits the system default"),
+    caller_id_mode: z.string().optional().describe("passthrough, block or rewrite"),
+    caller_id_number: z.string().optional().describe("Override number (with caller_id_mode rewrite)"),
+    from_mode: z.string().optional().describe("passthrough, rewrite_caller or rewrite_trunk"),
+    pai_mode: z.string().optional().describe("P-Asserted-Identity handling"),
+    rpid_mode: z.string().optional().describe("passthrough, strip or generate"),
+    diversion_header: z.boolean().optional().describe("Include the Diversion header"),
+    p_charge_info: z.boolean().optional().describe("Include P-Charge-Info"),
+    custom_headers: z
+      .record(z.string(), z.string())
+      .optional()
+      .describe("Additional SIP headers, name to value"),
+    early_media: z.boolean().optional().describe("Allow 183 early media"),
+    fax_mode: z.string().optional().describe("Fax handling"),
+    recording: z.boolean().optional().describe("Enable call recording"),
+    cps_limit: z.number().int().optional().describe("Calls-per-second limit"),
+    max_concurrent_calls: z
+      .number()
+      .int()
+      .optional()
+      .describe("Concurrent call limit (overrides the trunk capacity columns when set)"),
+    max_call_duration: z.number().int().optional().describe("Maximum call duration"),
+    session_expires: z.number().int().optional().describe("Session timer, Session-Expires seconds"),
+    min_se: z.number().int().optional().describe("Min-SE header value, seconds"),
+  })
+  .strict()
   .optional()
   .describe(
-    "SIP config object persisted as JSONB (e.g. { codecs: [...], dtmf_mode: '...' }). The customer portal only writes codecs and dtmf_mode; other keys are admin-surface."
+    "SIP settings (CustomerTrunkSIPConfig). Only these keys are accepted; vendor-only keys are refused."
   );
+
+// Trunk fields shared by trunk_create (POST) and trunk_update (PUT), with the
+// spec's limits.
+const trunkName = z.string().min(3).max(100);
+const authType = z.enum(["IP_ACL", "DIGEST", "EITHER", "BOTH"]);
+const channels = z.number().int().min(0).max(100000);
+const cps = z.number().int().min(0).max(10000);
+const trunkBodyShape = {
+  description: z.string().optional().describe("Free-text description of the trunk"),
+  allowed_number_classes: z
+    .array(z.string())
+    .optional()
+    .describe(
+      "Number classes the trunk may carry, within the account's (e.g. INTERSTATE, INTRASTATE, LOCAL, TOLLFREE, INTERNATIONAL, ZONE1)"
+    ),
+  capacity_channels_inbound: channels
+    .optional()
+    .describe("Max concurrent inbound channels, 0-100000; 0 disables inbound"),
+  capacity_channels_outbound: channels
+    .optional()
+    .describe("Max concurrent outbound channels, 0-100000; 0 disables outbound"),
+  capacity_cps_inbound: cps
+    .optional()
+    .describe(
+      "Max inbound calls per second, 0-10000; 0 disables the direction (calls get 503 + Retry-After)"
+    ),
+  capacity_cps_outbound: cps
+    .optional()
+    .describe("Max outbound calls per second, 0-10000; 0 disables outbound"),
+  inbound_dnis_format: z
+    .enum(["national", "cc_national", "e164"])
+    .optional()
+    .describe(
+      "How the called number is presented to you on inbound calls: national (default), cc_national or e164"
+    ),
+  options_ping_enabled: z
+    .boolean()
+    .optional()
+    .describe("Send SIP OPTIONS pings to the trunk's endpoints (default true on create)"),
+  sip_config: sipConfig,
+};
+
+const ipAddress = z
+  .string()
+  .describe(
+    "IP address or CIDR range: IPv4 /24 to /32, or a single IPv6 address (/128), e.g. 203.0.113.10 or 203.0.113.0/24"
+  );
+const netmask = z
+  .number()
+  .int()
+  .min(0)
+  .max(128)
+  .optional()
+  .describe("Prefix length, when ip_address has none (IPv4 24-32, IPv6 128)");
 
 // Shared endpoint body fields (POST and PATCH use the same shape).
 const endpointBodyShape = {
@@ -48,8 +138,10 @@ const endpointBodyShape = {
   port: z
     .number()
     .int()
+    .min(1)
+    .max(65535)
     .optional()
-    .describe("SIP destination port (e.g. 5060)"),
+    .describe("SIP destination port, 1-65535 (e.g. 5060)"),
   transport: z
     .enum(["UDP", "TCP", "TLS"])
     .optional()
@@ -63,13 +155,17 @@ const endpointBodyShape = {
   priority: z
     .number()
     .int()
+    .min(1)
+    .max(10)
     .optional()
-    .describe("Failover priority (lower is tried first)"),
+    .describe("Failover priority, 1-10 (lower is tried first)"),
   weight: z
     .number()
     .int()
+    .min(1)
+    .max(100)
     .optional()
-    .describe("Load-balancing weight among endpoints of the same priority"),
+    .describe("Load-balancing weight among endpoints of the same priority, 1-100"),
   enabled: z
     .boolean()
     .optional()
@@ -114,74 +210,17 @@ export function registerTrunkTools(
     {
       title: "Create a trunk",
       description:
-        "Create a new trunk group on your account. Enforces your account's allowed number-classes and per-direction capacity ceilings (check acct_get_capacity first). Note: a capacity of 0 means 'direction disabled' — calls in that direction are rejected with 503 + Retry-After. Errors: NO_ACTIVE_CUSTOMER, INVALID_PAYLOAD, VALIDATION_ERROR, INTERNAL_ERROR.",
+        "Create a new trunk group on your account. Enforces your account's allowed number classes and per-direction capacity ceilings (check acct_get_capacity first). A capacity of 0 disables that direction (calls get 503 + Retry-After); an omitted capacity is 0. inbound_dnis_format defaults to national and options_ping_enabled to true. Then add IP ACL entries (trunk_add_ip_acl) or SIP credentials (trunk_create_credential), and endpoints for inbound delivery (trunk_create_endpoint). Errors: NO_ACTIVE_CUSTOMER, INVALID_PAYLOAD (400), VALIDATION_ERROR (400, classes or capacities beyond the account's), INTERNAL_ERROR (500).",
       inputSchema: {
-        name: z.string().describe("Trunk name (required)"),
-        auth_type: z
-          .enum(["IP_ACL", "DIGEST", "EITHER", "BOTH"])
-          .describe(
-            "Authentication mode: IP_ACL (source-IP allowlist), DIGEST (SIP username/password), EITHER, or BOTH"
-          ),
-        description: z
-          .string()
-          .optional()
-          .describe("Free-text description of the trunk"),
-        allowed_number_classes: z
-          .array(z.string())
-          .optional()
-          .describe(
-            "Number classes this trunk may carry (must be within the account's allowed classes)"
-          ),
-        capacity_channels_inbound: z
-          .number()
-          .int()
-          .optional()
-          .describe("Max concurrent inbound channels; 0 disables inbound"),
-        capacity_channels_outbound: z
-          .number()
-          .int()
-          .optional()
-          .describe("Max concurrent outbound channels; 0 disables outbound"),
-        capacity_cps_inbound: z
-          .number()
-          .int()
-          .optional()
-          .describe(
-            "Max inbound calls-per-second. 0 is valid and means the direction is disabled (runtime gate returns 503 + Retry-After)"
-          ),
-        capacity_cps_outbound: z
-          .number()
-          .int()
-          .optional()
-          .describe("Max outbound calls-per-second; 0 disables outbound"),
-        sip_config: sipConfig,
+        name: trunkName.describe("Trunk name, 3-100 characters"),
+        auth_type: authType.describe(
+          "Authentication: IP_ACL (source-IP allowlist), DIGEST (SIP username/password), EITHER (IP or digest) or BOTH (IP and digest)"
+        ),
+        ...trunkBodyShape,
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    async ({
-      name,
-      auth_type,
-      description,
-      allowed_number_classes,
-      capacity_channels_inbound,
-      capacity_channels_outbound,
-      capacity_cps_inbound,
-      capacity_cps_outbound,
-      sip_config,
-    }) =>
-      formatResponse(
-        await client.post("/v1/trunks", {
-          name,
-          auth_type,
-          description,
-          allowed_number_classes,
-          capacity_channels_inbound,
-          capacity_channels_outbound,
-          capacity_cps_inbound,
-          capacity_cps_outbound,
-          sip_config,
-        })
-      )
+    async (body) => formatResponse(await client.post("/v1/trunks", body))
   );
 
   server.registerTool(
@@ -189,75 +228,22 @@ export function registerTrunkTools(
     {
       title: "Update a trunk",
       description:
-        "Update an owned trunk's settings (name, auth type, capacities, SIP config). The trunk being updated is excluded from the account capacity-sum check. POI assignment is silently ignored (admin-only). Step-up MFA required. Use trunk_list first to find the trunk id. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, INVALID_PAYLOAD, VALIDATION_ERROR, INTERNAL_ERROR.",
+        "Update an owned trunk; omitted fields are unchanged. The trunk being updated is excluded from the account capacity-sum check. host_only makes the trunk reachable only at its trunk address (ingress_hosts, read-only). enabled false disables the trunk. 207 with a warning means the update is saved but an OPTIONS-ping change could not be verified. A portal session needs step-up MFA. Errors: NO_ACTIVE_CUSTOMER; INVALID_ID, INVALID_PAYLOAD (400, malformed body, a vendor-only sip_config key or an unknown inbound_dnis_format); VALIDATION_ERROR (400, classes or capacities beyond the account's); NOT_FOUND (404); CONFLICT (409, the change would make a shared source IP ambiguous: details.entry and conflicts[] with entry, reason, overlapping_classes and resolutions; also when turning host_only off would); INTERNAL_ERROR (500).",
       inputSchema: {
         trunk_id: trunkId,
-        name: z.string().optional().describe("Trunk name"),
-        auth_type: z
-          .enum(["IP_ACL", "DIGEST", "EITHER", "BOTH"])
+        name: trunkName.optional().describe("Trunk name, 3-100 characters"),
+        auth_type: authType.optional().describe("Authentication: IP_ACL, DIGEST, EITHER or BOTH"),
+        enabled: z.boolean().optional().describe("Enable or disable the trunk"),
+        host_only: z
+          .boolean()
           .optional()
-          .describe(
-            "Authentication mode: IP_ACL, DIGEST, EITHER, or BOTH"
-          ),
-        description: z
-          .string()
-          .optional()
-          .describe("Free-text description of the trunk"),
-        allowed_number_classes: z
-          .array(z.string())
-          .optional()
-          .describe("Number classes this trunk may carry"),
-        capacity_channels_inbound: z
-          .number()
-          .int()
-          .optional()
-          .describe("Max concurrent inbound channels; 0 disables inbound"),
-        capacity_channels_outbound: z
-          .number()
-          .int()
-          .optional()
-          .describe("Max concurrent outbound channels; 0 disables outbound"),
-        capacity_cps_inbound: z
-          .number()
-          .int()
-          .optional()
-          .describe(
-            "Max inbound calls-per-second; 0 disables inbound (503 + Retry-After at runtime)"
-          ),
-        capacity_cps_outbound: z
-          .number()
-          .int()
-          .optional()
-          .describe("Max outbound calls-per-second; 0 disables outbound"),
-        sip_config: sipConfig,
+          .describe("Reachable only at its trunk address, never by source address alone"),
+        ...trunkBodyShape,
       },
       annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
     },
-    async ({
-      trunk_id,
-      name,
-      auth_type,
-      description,
-      allowed_number_classes,
-      capacity_channels_inbound,
-      capacity_channels_outbound,
-      capacity_cps_inbound,
-      capacity_cps_outbound,
-      sip_config,
-    }) =>
-      formatResponse(
-        await client.put(`/v1/trunks/${trunk_id}`, {
-          name,
-          auth_type,
-          description,
-          allowed_number_classes,
-          capacity_channels_inbound,
-          capacity_channels_outbound,
-          capacity_cps_inbound,
-          capacity_cps_outbound,
-          sip_config,
-        })
-      )
+    async ({ trunk_id, ...body }) =>
+      formatResponse(await client.put(`/v1/trunks/${trunk_id}`, body))
   );
 
   server.registerTool(
@@ -490,7 +476,7 @@ export function registerTrunkTools(
     {
       title: "Create a trunk endpoint",
       description:
-        "Add a dispatcher endpoint (SIP destination) to an owned trunk, either as structured host/port/transport or as a raw_uri. Returns HTTP 207 with a warning when the Kamailio sync is deferred. Step-up MFA required. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, INVALID_PAYLOAD, VALIDATION_ERROR, INTERNAL_ERROR.",
+        "Add a dispatcher endpoint (SIP destination) to an owned trunk, either as structured host/port/transport or as a raw_uri. Port defaults to 5060, transport to UDP, enabled to true. A trunk holds at most 8 endpoints. Returns HTTP 207 with a warning when the sync to the SIP edge is deferred (the endpoint is saved). A portal session needs step-up MFA. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, INVALID_PAYLOAD, VALIDATION_ERROR (400; 422 with details.limit when the trunk already has 8 endpoints), NOT_FOUND (404), INTERNAL_ERROR.",
       inputSchema: {
         trunk_id: trunkId,
         ...endpointBodyShape,
@@ -588,7 +574,7 @@ export function registerTrunkTools(
     {
       title: "List trunk IP ACL entries",
       description:
-        "List all IP ACL entries for an owned trunk. Use to audit which source IPs may send calls, or to find an ip_id for trunk_update_ip_acl / trunk_delete_ip_acl. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, INTERNAL_ERROR.",
+        "List all IP ACL entries for an owned trunk; each entry carries shared_with (your other trunks enabled on the same address). Use to audit which source IPs may send calls, or to find an ip_id for trunk_update_ip_acl / trunk_delete_ip_acl. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, INTERNAL_ERROR.",
       inputSchema: { trunk_id: trunkId },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -601,39 +587,20 @@ export function registerTrunkTools(
     {
       title: "Add a trunk IP ACL entry",
       description:
-        "Add an IP/netmask to an owned trunk's ACL and sync it to Kamailio, allowing that source IP to send calls. The trunk's auth_type should include IP_ACL (IP_ACL, EITHER, or BOTH — check with trunk_get). Step-up MFA required. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, INVALID_PAYLOAD, INTERNAL_ERROR.",
+        "Add an IP address or CIDR range to an owned trunk's ACL, allowing that source to send calls (the trunk's auth_type should be IP_ACL, EITHER or BOTH). A source IP may be shared by several of your trunks only when their number classes do not overlap and they use the same authentication. A portal session needs step-up MFA. Errors: NO_ACTIVE_CUSTOMER; INVALID_ID, INVALID_PAYLOAD (400); VALIDATION_ERROR (400, details.reason invalid_address, ipv4_in_ipv6_form, range_too_wide, ipv6_range_not_supported, netmask_conflict or not_network_address with suggested); NOT_FOUND (404); CONFLICT (409, details.reason other_account, auth_type_mismatch or ambiguous; details.entry and conflicts[] with resolutions); INTERNAL_ERROR (500).",
       inputSchema: {
         trunk_id: trunkId,
-        ip: z
-          .string()
-          .describe("IPv4 address to allow (e.g. 203.0.113.10)"),
-        netmask: z
-          .number()
-          .int()
-          .min(0)
-          .max(32)
-          .optional()
-          .describe("CIDR netmask bits, 0-32 (e.g. 32 for a single host)"),
+        ip_address: ipAddress,
+        netmask,
         description: z
           .string()
           .optional()
           .describe("Free-text label for this ACL entry (e.g. 'HQ PBX')"),
-        enabled: z
-          .boolean()
-          .optional()
-          .describe("Whether the entry is active (default true)"),
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    async ({ trunk_id, ip, netmask, description, enabled }) =>
-      formatResponse(
-        await client.post(`/v1/trunks/${trunk_id}/ips`, {
-          ip,
-          netmask,
-          description,
-          enabled,
-        })
-      )
+    async ({ trunk_id, ...body }) =>
+      formatResponse(await client.post(`/v1/trunks/${trunk_id}/ips`, body))
   );
 
   server.registerTool(
@@ -641,10 +608,12 @@ export function registerTrunkTools(
     {
       title: "Update a trunk IP ACL entry",
       description:
-        "Update the description and/or enabled flag of an owned trunk's IP ACL entry. Use trunk_list_ips first to find the ip_id. Step-up MFA required. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, INVALID_PAYLOAD, INTERNAL_ERROR.",
+        "Update an owned trunk's IP ACL entry: ip_address/netmask, description or enabled; omitted fields are unchanged. Enabling an entry is refused with CONFLICT when another trunk already uses the address in a way that cannot be told apart. Use trunk_list_ips to find the ip_id. A portal session needs step-up MFA. Errors: NO_ACTIVE_CUSTOMER; INVALID_ID, INVALID_PAYLOAD (400); VALIDATION_ERROR (400, details.reason as for trunk_add_ip_acl); NOT_FOUND (404); CONFLICT (409, details.reason other_account, auth_type_mismatch or ambiguous, or the entry changed concurrently: retry); INTERNAL_ERROR (500).",
       inputSchema: {
         trunk_id: trunkId,
         ip_id: ipId,
+        ip_address: ipAddress.optional(),
+        netmask,
         description: z
           .string()
           .optional()
@@ -652,16 +621,13 @@ export function registerTrunkTools(
         enabled: z
           .boolean()
           .optional()
-          .describe("true to enable the ACL entry, false to disable it"),
+          .describe("true to enable the entry, false to disable it"),
       },
       annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
     },
-    async ({ trunk_id, ip_id, description, enabled }) =>
+    async ({ trunk_id, ip_id, ...body }) =>
       formatResponse(
-        await client.patch(`/v1/trunks/${trunk_id}/ips/${ip_id}`, {
-          description,
-          enabled,
-        })
+        await client.patch(`/v1/trunks/${trunk_id}/ips/${ip_id}`, body)
       )
   );
 
@@ -670,7 +636,7 @@ export function registerTrunkTools(
     {
       title: "Delete a trunk IP ACL entry",
       description:
-        "Remove an IP ACL entry from an owned trunk; that source IP can no longer send calls via IP auth. Use trunk_list_ips first to find the ip_id. Step-up MFA required. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, INTERNAL_ERROR.",
+        "Remove an IP ACL entry from an owned trunk; that source can no longer send calls via IP auth. Use trunk_list_ips first to find the ip_id. A portal session needs step-up MFA. Returns 204 with no body. Errors: NO_ACTIVE_CUSTOMER, INVALID_ID, NOT_FOUND, CONFLICT (409, the entry changed concurrently: retry), INTERNAL_ERROR.",
       inputSchema: { trunk_id: trunkId, ip_id: ipId },
       annotations: DESTRUCTIVE_ANNOTATIONS,
     },

@@ -493,4 +493,82 @@ describe("tools match the customer spec", () => {
       scopes: ["billing:read"],
     });
   });
+  // -------------------------------------------------------------------
+  // Trunks
+  // -------------------------------------------------------------------
+
+  it("trunk_create sends the spec's fields and refuses out-of-range values", async () => {
+    const sent = await call("trunk_create", {
+      name: "HQ PBX",
+      auth_type: "IP_ACL",
+      capacity_cps_outbound: 10,
+      inbound_dnis_format: "e164",
+      options_ping_enabled: false,
+      sip_config: { codecs: ["PCMU"], dtmf_mode: "rfc2833" },
+    });
+    expect(sent.method).toBe("POST");
+    expect(sent.path).toBe("/v1/trunks");
+    expect(sent.body).toEqual({
+      name: "HQ PBX",
+      auth_type: "IP_ACL",
+      capacity_cps_outbound: 10,
+      inbound_dnis_format: "e164",
+      options_ping_enabled: false,
+      sip_config: { codecs: ["PCMU"], dtmf_mode: "rfc2833" },
+    });
+    fetchMock.mockReset();
+    for (const args of [
+      { name: "ab", auth_type: "IP_ACL" },
+      { name: "HQ PBX", auth_type: "IP_ACL", capacity_cps_inbound: 10001 },
+      { name: "HQ PBX", auth_type: "IP_ACL", capacity_channels_outbound: -1 },
+      { name: "HQ PBX", auth_type: "IP_ACL", sip_config: { tech_prefix: "1234" } },
+    ]) {
+      const r = await client.callTool({ name: "trunk_create", arguments: args });
+      expect(r.isError).toBe(true);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("trunk_update sends only the fields given, including host_only and enabled", async () => {
+    const sent = await call("trunk_update", {
+      trunk_id: UUID,
+      host_only: true,
+      enabled: false,
+    });
+    expect(sent.method).toBe("PUT");
+    expect(sent.path).toBe(`/v1/trunks/${UUID}`);
+    expect(sent.body).toEqual({ host_only: true, enabled: false });
+  });
+
+  it("trunk IP ACL tools send ip_address, the field the API reads", async () => {
+    const add = await call("trunk_add_ip_acl", {
+      trunk_id: UUID,
+      ip_address: "203.0.113.0/24",
+      description: "HQ",
+    });
+    expect(add.method).toBe("POST");
+    expect(add.path).toBe(`/v1/trunks/${UUID}/ips`);
+    expect(add.body).toEqual({ ip_address: "203.0.113.0/24", description: "HQ" });
+    fetchMock.mockReset();
+    const upd = await call("trunk_update_ip_acl", {
+      trunk_id: UUID,
+      ip_id: UUID2,
+      ip_address: "2001:db8::1",
+      netmask: 128,
+      enabled: true,
+    });
+    expect(upd.method).toBe("PATCH");
+    expect(upd.body).toEqual({ ip_address: "2001:db8::1", netmask: 128, enabled: true });
+  });
+
+  it("trunk_create_endpoint refuses port, priority and weight outside the spec", async () => {
+    for (const bad of [{ port: 0 }, { priority: 11 }, { weight: 0 }]) {
+      const r = await client.callTool({
+        name: "trunk_create_endpoint",
+        arguments: { trunk_id: UUID, host: "pbx.example.com", ...bad },
+      });
+      expect(r.isError).toBe(true);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
