@@ -1,97 +1,146 @@
 import { createInterface } from "node:readline/promises";
-import { mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
-import { execSync, execFileSync } from "node:child_process";
 import { stdin, stdout } from "node:process";
-import { CONFIG_DIR, CONFIG_FILE, DEFAULT_API_URL } from "./config.js";
-import { ICON_DARK_DATA_URI } from "./icons.js";
+import {
+  detectMcpClients,
+  printManualConfig,
+  removeEmbeddedKeys,
+  type McpClient,
+} from "./clients.js";
+import {
+  loginWithBrowser,
+  loginWithPastedKey,
+  logout,
+  maskToken,
+} from "./login.js";
+import { readSavedConfig, savedToken } from "./saved-config.js";
 
-const PORTAL_URL = "https://app.warp.ringer.tel";
-const API_BASE_URL = process.env.WARP_API_BASE_URL || DEFAULT_API_URL;
-// Cheap authenticated GET: any valid customer key can call it, no params.
-const VALIDATION_ENDPOINT = "/v1/network/ingress-ips";
-
-export async function runSetup(): Promise<void> {
+async function ask(question: string): Promise<string> {
+  // A fresh interface per question: an open one would swallow Ctrl-C while
+  // the browser sign-in waits.
   const rl = createInterface({ input: stdin, output: stdout });
+  try {
+    return await rl.question(question);
+  } finally {
+    rl.close();
+  }
+}
 
+/** `warp-mcp setup`: keep the saved key or sign in, then pick clients. */
+export async function runSetup(): Promise<void> {
   console.log("\n  WARP MCP — Setup\n");
 
-  const existing = loadExistingToken();
+  const existing = savedToken(readSavedConfig());
+  let signedIn = false;
   if (existing) {
     console.log(`  Found existing API key: ${maskToken(existing)}`);
-    const keep = await rl.question("  Keep this key? (Y/n): ");
-    if (keep.toLowerCase() !== "n") {
+    const keep = await ask("  Keep this key? (Y/n): ");
+    if (keep.trim().toLowerCase() !== "n") {
       console.log("\n  ✓ Keeping existing configuration.");
-      await registerWithClients(rl, existing);
-      rl.close();
+      signedIn = true;
+    } else {
+      console.log();
+    }
+  }
+
+  if (!signedIn) {
+    console.log("  (To paste a key instead, run `warp-mcp login --key`.)\n");
+    if (!(await loginWithBrowser({}))) {
+      process.exitCode = 1;
       return;
     }
   }
 
-  console.log("  Do you have a WARP API key? (rk_... — minted in the portal");
-  console.log(`  under Settings → API Keys at ${PORTAL_URL})\n`);
-  console.log("  [1] Yes, I have one  → Enter it");
-  console.log(`  [2] No, I need one   → Opens ${PORTAL_URL} in browser`);
-  console.log();
-
-  const choice = await rl.question("  > ");
-
-  switch (choice.trim()) {
-    case "1": {
-      const token = await rl.question("\n  Enter your API key: ");
-      const trimmed = token.trim();
-      if (!trimmed) {
-        console.log("\n  ✗ No key entered. Exiting.\n");
-        rl.close();
-        process.exit(1);
-      }
-
-      console.log("\n  Validating...");
-      const valid = await validateToken(trimmed);
-      if (!valid) {
-        console.log("  ✗ Token validation failed. The API returned an error.");
-        console.log("  Check your key and try again.\n");
-        rl.close();
-        process.exit(1);
-      }
-
-      saveToken(trimmed);
-      console.log(`  ✓ Token validated`);
-      console.log(`  ✓ Saved to ${CONFIG_FILE}`);
-      await registerWithClients(rl, trimmed);
-      break;
-    }
-
-    case "2":
-    default: {
-      console.log(`\n  Opening ${PORTAL_URL} ...\n`);
-      await openBrowser(PORTAL_URL);
-      console.log(
-        "  Mint a key under Settings → API Keys, then run `warp-mcp setup` again.\n"
-      );
-      break;
-    }
-  }
-
-  rl.close();
-}
-
-// Prefer the globally installed binary; fall back to npx for one-off runs.
-function getServerCommand(): { command: string; args: string[] } {
-  if (commandExists("warp-mcp")) {
-    return { command: "warp-mcp", args: [] };
-  }
-  return { command: "npx", args: ["-y", "warp-mcp"] };
-}
-
-async function registerWithClients(
-  rl: ReturnType<typeof createInterface>,
-  token: string | null
-): Promise<void> {
   const clients = detectMcpClients();
+  reportEmbeddedKeys(clients);
+  await chooseClients(clients);
+}
 
+/** `warp-mcp login [--no-browser | --key]`: sign in, then connect every client. */
+export async function runLogin(argv: string[]): Promise<void> {
+  const flags = new Set(argv);
+  const unknown = argv.filter((a) => a !== "--no-browser" && a !== "--key");
+  if (unknown.length || (flags.has("--key") && flags.has("--no-browser"))) {
+    console.error(
+      `  Unknown option ${unknown.join(" ") || "combination"}.\n  Usage: warp-mcp login [--no-browser | --key]`
+    );
+    process.exitCode = 2;
+    return;
+  }
+
+  console.log("\n  WARP MCP — Sign in\n");
+  const result = flags.has("--key")
+    ? await loginWithPastedKey(await ask("  Enter your API key: "))
+    : await loginWithBrowser({ noBrowser: flags.has("--no-browser") });
+  if (!result) {
+    console.log();
+    process.exitCode = 1;
+    return;
+  }
+  registerEverywhere(detectMcpClients());
+}
+
+/** `warp-mcp logout`: revoke the saved key, remove it and the client entries. */
+export async function runLogout(): Promise<void> {
+  console.log("\n  WARP MCP — Sign out\n");
+  const outcome = await logout();
+  if (outcome === "failed") {
+    console.log();
+    process.exitCode = 1;
+    return;
+  }
+  if (outcome === "logged_out") {
+    const removed: string[] = [];
+    const failed: string[] = [];
+    for (const c of detectMcpClients()) {
+      if (c.manual || !c.isRegistered()) continue;
+      (c.unregister() && !c.isRegistered() ? removed : failed).push(c.name);
+    }
+    if (removed.length) console.log(`  ✓ Removed warp from ${removed.join(", ")}`);
+    if (failed.length) console.log(`  ✗ Couldn't remove warp from ${failed.join(", ")}`);
+  }
+  console.log();
+}
+
+function reportEmbeddedKeys(clients: McpClient[]): void {
+  const { fixed, failed } = removeEmbeddedKeys(clients);
+  if (fixed.length) {
+    console.log(`  ✓ Removed the copy of the key from ${fixed.join(", ")} (it now reads the saved key)`);
+  }
+  if (failed.length) {
+    console.log(`  ✗ Couldn't remove the copy of the key from ${failed.join(", ")}`);
+  }
+}
+
+function registerEverywhere(clients: McpClient[]): void {
   if (clients.length === 0) {
-    console.log("\n  No supported MCP clients detected.\n");
-    printManualConfig(token);
+    console.log("\n  No supported MCP clients detected.");
+    printManualConfig();
+    return;
+  }
+  // Entries that hold a key lose it in place (keeping a pinned version or
+  // other settings); only clients without an entry get a new one.
+  removeEmbeddedKeys(clients);
+  const done: string[] = [];
+  const failed: string[] = [];
+  for (const c of clients) {
+    if (c.manual) continue;
+    // A keyless entry is already right; leave its command and args as they are.
+    if (c.isRegistered() && !c.hasEmbeddedKey()) {
+      done.push(c.name);
+      continue;
+    }
+    (c.register() ? done : failed).push(c.name);
+  }
+  if (done.length) console.log(`  ✓ Registered with ${done.join(", ")}`);
+  if (failed.length) console.log(`  ✗ Couldn't register with ${failed.join(", ")}`);
+  for (const c of clients) if (c.manual) c.register();
+  console.log("\n  Restart your MCP clients to load the WARP tools.\n");
+}
+
+async function chooseClients(clients: McpClient[]): Promise<void> {
+  if (clients.length === 0) {
+    console.log("\n  No supported MCP clients detected.");
+    printManualConfig();
     return;
   }
 
@@ -101,377 +150,35 @@ async function registerWithClients(
   console.log(`  [S] Skip — I'll configure manually`);
   console.log();
 
-  const answer = await rl.question(
-    "  Register with which clients? (e.g. 1,3 or A) > "
-  );
-  const trimmed = answer.trim().toUpperCase();
-
-  if (trimmed === "S") {
-    printManualConfig(token);
-    return;
-  }
+  const trimmed = (
+    await ask("  Register with which clients? (e.g. 1,3 or A) > ")
+  )
+    .trim()
+    .toUpperCase();
 
   const selected =
-    trimmed === "A"
-      ? clients
-      : clients.filter((_, i) =>
-          trimmed
-            .split(",")
-            .map((s) => s.trim())
-            .includes(String(i + 1))
-        );
+    trimmed === "S"
+      ? []
+      : trimmed === "A"
+        ? clients
+        : clients.filter((_, i) =>
+            trimmed
+              .split(",")
+              .map((s) => s.trim())
+              .includes(String(i + 1))
+          );
 
   if (selected.length === 0) {
-    printManualConfig(token);
+    printManualConfig();
     return;
   }
 
   for (const client of selected) {
-    const success = client.register(token);
-    if (success) {
-      console.log(`  ✓ Registered with ${client.name}`);
-    } else {
-      console.log(`  ✗ Failed to register with ${client.name}`);
-    }
+    console.log(
+      client.register()
+        ? `  ✓ Registered with ${client.name}`
+        : `  ✗ Failed to register with ${client.name}`
+    );
   }
-
   console.log("\n  Done! Restart your MCP client to load the WARP tools.\n");
-}
-
-interface McpClient {
-  name: string;
-  register: (token: string | null) => boolean;
-}
-
-function detectMcpClients(): McpClient[] {
-  const clients: McpClient[] = [];
-
-  if (commandExists("claude")) {
-    clients.push({
-      name: "Claude Code",
-      register: (token) => registerClaudeCode(token),
-    });
-  }
-
-  const claudeDesktopConfig = getClaudeDesktopConfigPath();
-  if (claudeDesktopConfig && existsSync(claudeDesktopConfig)) {
-    clients.push({
-      name: "Claude Desktop",
-      register: (token) => registerJsonConfig(claudeDesktopConfig, token),
-    });
-  }
-
-  const cursorConfig = getCursorConfigPath();
-  if (cursorConfig && existsSync(cursorConfig)) {
-    clients.push({
-      name: "Cursor",
-      register: (token) => registerJsonConfig(cursorConfig, token),
-    });
-  }
-
-  const codex = findCodexBinary();
-  if (codex) {
-    clients.push({
-      name: codex.label,
-      register: (token) => registerCodex(codex.bin, token),
-    });
-  }
-
-  const vscodeSettingsPath = getVsCodeSettingsPath();
-  if (vscodeSettingsPath && existsSync(vscodeSettingsPath)) {
-    clients.push({
-      name: "GitHub Copilot (VS Code)",
-      register: (token) => registerCopilot(vscodeSettingsPath, token),
-    });
-  }
-
-  if (isChatGptDesktopInstalled()) {
-    clients.push({
-      name: "ChatGPT Desktop (manual)",
-      register: (token) => {
-        const { command, args } = getServerCommand();
-        console.log("\n  ChatGPT Desktop requires manual setup:");
-        console.log("  1. Open ChatGPT Desktop → Settings → Developer Mode");
-        console.log("  2. Add a new MCP server with:");
-        console.log(`     Command: ${command}`);
-        if (args.length) console.log(`     Args: ${args.join(" ")}`);
-        if (token) {
-          console.log(
-            `     Env: WARP_API_TOKEN=<your key — saved in ${CONFIG_FILE}>`
-          );
-        }
-        return true;
-      },
-    });
-  }
-
-  return clients;
-}
-
-function registerClaudeCode(token: string | null): boolean {
-  try {
-    try {
-      execSync(`claude mcp remove -s user warp 2>/dev/null`, {
-        stdio: "ignore",
-      });
-    } catch {
-      // ignore — server may not have been registered before
-    }
-
-    const { command, args: cmdArgs } = getServerCommand();
-    const args = ["mcp", "add", "-s", "user", "warp"];
-    if (token) {
-      args.push("-e", `WARP_API_TOKEN=${token}`);
-    }
-    args.push("--", command, ...cmdArgs);
-    execFileSync("claude", args, { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// Codex Desktop ships its own codex binary inside the .app bundle; both it and
-// the standalone CLI share ~/.codex/config.toml, so either can register us.
-function findCodexBinary(): { bin: string; label: string } | null {
-  const desktopBin =
-    process.platform === "darwin"
-      ? "/Applications/Codex.app/Contents/Resources/codex"
-      : null;
-  const desktopAvailable = desktopBin !== null && existsSync(desktopBin);
-
-  if (commandExists("codex")) {
-    return {
-      bin: "codex",
-      label: desktopAvailable ? "Codex (CLI + Desktop)" : "Codex CLI",
-    };
-  }
-  if (desktopAvailable && desktopBin) {
-    return { bin: desktopBin, label: "Codex Desktop" };
-  }
-  return null;
-}
-
-function registerCodex(bin: string, token: string | null): boolean {
-  try {
-    try {
-      execFileSync(bin, ["mcp", "remove", "warp"], { stdio: "ignore" });
-    } catch {
-      // ignore — server may not have been registered before
-    }
-
-    const { command, args: cmdArgs } = getServerCommand();
-    const args = ["mcp", "add", "warp"];
-    if (token) {
-      args.push("--env", `WARP_API_TOKEN=${token}`);
-    }
-    args.push("--", command, ...cmdArgs);
-    execFileSync(bin, args, { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function getCursorConfigPath(): string | null {
-  const home = process.env.HOME || process.env.USERPROFILE || "";
-  return `${home}/.cursor/mcp.json`;
-}
-
-function getVsCodeSettingsPath(): string | null {
-  const home = process.env.HOME || process.env.USERPROFILE || "";
-  switch (process.platform) {
-    case "darwin":
-      return `${home}/Library/Application Support/Code/User/settings.json`;
-    case "win32":
-      return `${process.env.APPDATA}/Code/User/settings.json`;
-    case "linux":
-      return `${home}/.config/Code/User/settings.json`;
-    default:
-      return null;
-  }
-}
-
-function registerCopilot(settingsPath: string, token: string | null): boolean {
-  try {
-    let settings: Record<string, unknown> = {};
-    try {
-      settings = JSON.parse(readFileSync(settingsPath, "utf-8"));
-    } catch {
-      // start fresh
-    }
-
-    const key = "github.copilot.chat.mcp.servers";
-    if (!settings[key] || typeof settings[key] !== "object") {
-      settings[key] = {};
-    }
-
-    const servers = settings[key] as Record<string, unknown>;
-    const { command, args: cmdArgs } = getServerCommand();
-    const entry: Record<string, unknown> = {
-      command,
-      args: cmdArgs,
-      icon: ICON_DARK_DATA_URI,
-    };
-    if (token) {
-      entry.env = { WARP_API_TOKEN: token };
-    }
-    servers["warp"] = entry;
-
-    writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function isChatGptDesktopInstalled(): boolean {
-  const home = process.env.HOME || process.env.USERPROFILE || "";
-  switch (process.platform) {
-    case "darwin":
-      return existsSync(`${home}/Library/Application Support/com.openai.chat`);
-    case "win32":
-      return existsSync(`${process.env.LOCALAPPDATA}/Programs/ChatGPT`);
-    default:
-      return false;
-  }
-}
-
-function registerJsonConfig(
-  configPath: string,
-  token: string | null,
-  serverKey: string = "warp"
-): boolean {
-  try {
-    let config: Record<string, unknown> = {};
-    try {
-      config = JSON.parse(readFileSync(configPath, "utf-8"));
-    } catch {
-      // start fresh
-    }
-
-    if (!config.mcpServers || typeof config.mcpServers !== "object") {
-      config.mcpServers = {};
-    }
-
-    const servers = config.mcpServers as Record<string, unknown>;
-    const { command, args: cmdArgs } = getServerCommand();
-    const entry: Record<string, unknown> = {
-      command,
-      args: cmdArgs,
-      icon: ICON_DARK_DATA_URI,
-    };
-    if (token) {
-      entry.env = { WARP_API_TOKEN: token };
-    }
-    servers[serverKey] = entry;
-
-    writeFileSync(configPath, JSON.stringify(config, null, 2) + "\n");
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function getClaudeDesktopConfigPath(): string | null {
-  const home = process.env.HOME || process.env.USERPROFILE || "";
-  switch (process.platform) {
-    case "darwin":
-      return `${home}/Library/Application Support/Claude/claude_desktop_config.json`;
-    case "win32":
-      return `${process.env.APPDATA}/Claude/claude_desktop_config.json`;
-    case "linux":
-      return `${home}/.config/Claude/claude_desktop_config.json`;
-    default:
-      return null;
-  }
-}
-
-function commandExists(cmd: string): boolean {
-  try {
-    const check = process.platform === "win32" ? `where ${cmd}` : `which ${cmd}`;
-    execSync(check, { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function loadExistingToken(): string | null {
-  try {
-    const raw = readFileSync(CONFIG_FILE, "utf-8");
-    const config = JSON.parse(raw);
-    return typeof config.apiToken === "string" ? config.apiToken : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveToken(token: string): void {
-  mkdirSync(CONFIG_DIR, { recursive: true });
-  const existing = existsSync(CONFIG_FILE)
-    ? JSON.parse(readFileSync(CONFIG_FILE, "utf-8"))
-    : {};
-  existing.apiToken = token;
-  writeFileSync(CONFIG_FILE, JSON.stringify(existing, null, 2) + "\n");
-}
-
-async function validateToken(token: string): Promise<boolean> {
-  try {
-    const response = await fetch(`${API_BASE_URL}${VALIDATION_ENDPOINT}`, {
-      headers: { Authorization: "Bearer " + token },
-      signal: AbortSignal.timeout(10000),
-    });
-    return response.ok;
-  } catch {
-    return false;
-  }
-}
-
-function maskToken(token: string): string {
-  if (token.length <= 8) return "****";
-  return token.substring(0, 4) + "..." + token.substring(token.length - 4);
-}
-
-async function openBrowser(url: string): Promise<void> {
-  const { exec } = await import("node:child_process");
-  const cmd =
-    process.platform === "darwin"
-      ? "open"
-      : process.platform === "win32"
-        ? "start"
-        : "xdg-open";
-  exec(`${cmd} ${url}`);
-}
-
-function printManualConfig(token: string | null): void {
-  const { command, args } = getServerCommand();
-  // Never print the raw token — it is already saved in CONFIG_FILE (where the
-  // server reads it from); the placeholder keeps the key off-screen and out of
-  // terminal scrollback / logs.
-  const config = {
-    mcpServers: {
-      warp: {
-        command,
-        args,
-        icon: ICON_DARK_DATA_URI,
-        ...(token
-          ? {
-              env: {
-                WARP_API_TOKEN: `<your key — saved in ${CONFIG_FILE}>`,
-              },
-            }
-          : {}),
-      },
-    },
-  };
-
-  console.log("\n  Add this to your MCP client configuration:\n");
-  console.log(
-    JSON.stringify(config, null, 2)
-      .split("\n")
-      .map((line) => "  " + line)
-      .join("\n")
-  );
-  console.log();
 }
