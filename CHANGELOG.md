@@ -12,7 +12,7 @@ Adds `warp-mcp login` and `warp-mcp logout` (#14). One command signs you in to W
   - A one-shot listener on `127.0.0.1` only, on a random port, waits 5 minutes for the browser. A request without the sign-in's `state` is answered and ignored, so it can't end the sign-in.
   - The code is exchanged for a key at `POST /oauth/api-key`. A 429 doesn't consume the code, so it is retried up to 3 times (honouring `Retry-After`).
   - Signing in again sends the saved `apiKeyId` as `replaces_key_id` (only when it is a UUID), and WARP revokes the old key in the same step. When WARP doesn't replace it (the new sign-in is in another account, or the old key was pasted), warp-mcp revokes the old key itself before overwriting it. A portal key is left alone, and you are told it is still live.
-  - The device name is the hostname, with control, format, bidi, private-use and line-separator characters removed, at most four combining marks, and at most 64 characters (`computer` if nothing is left).
+  - The device name is the hostname, with control, format, bidi, private-use and line-separator characters removed, at most four combining marks on any one character, and at most 64 characters (`computer` if nothing is left).
   - `--no-browser` prints the link. `--key` pastes a key, validated first.
   - It shows a specific message for each failure: you cancelled, your role can't create API keys, timeout, expired sign-in, rate limiting, or network.
 - **`warp-mcp logout`:** revokes the saved key at `POST /oauth/api-key/revoke`, then removes `apiToken` and `apiKeyId` from `~/.warp-mcp/config.json` and the `warp` entries from detected clients. For a key made in the portal, or when WARP can't be reached, nothing is removed.

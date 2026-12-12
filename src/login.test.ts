@@ -78,10 +78,13 @@ describe("device name", () => {
       sanitizeDeviceName("a\u0007b‮c⁦d e f‎g​h؜ij")
     ).toBe("abcdefghij");
   });
-  it("keeps at most four combining marks", () => {
-    expect(sanitizeDeviceName("é́́́́́x")).toBe(
-      "é́́́x"
+  it("keeps at most four combining marks on any one character", () => {
+    expect(sanitizeDeviceName("e\u0301\u0301\u0301\u0301\u0301\u0301x")).toBe(
+      "e\u0301\u0301\u0301\u0301x"
     );
+    // Marks on different characters each count from zero (Devanagari).
+    const hindi = "\u0915\u094D\u0937\u093F\u0924\u093F\u091C\u0947\u0902";
+    expect(sanitizeDeviceName(hindi)).toBe(hindi);
   });
   it("trims and caps at 64 characters (code points, not UTF-16 units)", () => {
     expect(sanitizeDeviceName("  host  ")).toBe("host");

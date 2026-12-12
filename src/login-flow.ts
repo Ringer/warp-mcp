@@ -39,14 +39,22 @@ export function createState(): string {
  * The hostname made acceptable to WARP, which refuses the whole request
  * rather than cleaning it: control, format (bidi, zero-width), private-use,
  * surrogate and line/paragraph-separator characters removed, at most four
- * combining marks, trimmed, at most 64 characters; "computer" if nothing is
- * left.
+ * combining marks on any one character, trimmed, at most 64 characters;
+ * "computer" if nothing is left.
  */
 export function sanitizeDeviceName(raw: string): string {
-  let marks = 0;
+  // WARP caps combining marks per base character (Thai and Devanagari use a
+  // few; "Zalgo" stacks many), so only a run longer than four is cut.
+  let run = 0;
   const kept = Array.from(
     raw.replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}\u2028\u2029]/gu, "")
-  ).filter((ch) => !/[\p{Mn}\p{Me}]/u.test(ch) || ++marks <= MAX_COMBINING_MARKS);
+  ).filter((ch) => {
+    if (!/[\p{Mn}\p{Me}]/u.test(ch)) {
+      run = 0;
+      return true;
+    }
+    return ++run <= MAX_COMBINING_MARKS;
+  });
   const name = kept.join("").trim();
   const capped = Array.from(name).slice(0, MAX_DEVICE_NAME).join("").trim();
   return capped || "computer";
