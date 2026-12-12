@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.4.0
+
+Adds bulk number orders: `/v1/number-orders` from teliax/ringer-warp#467, with its later additions of chosen numbers, per-order configuration, and ordering by rate center, place or LATA. With these, warp-mcp covers 178 of the 180 operations in the customer spec (ringer-warp `4527bff34`). The two `billing/payment-methods` card-form operations are still left out, as in 1.3.0. The tool count rises from 169 to 178.
+
+**Requires api-gateway `v0.0.0-4527bff` or later** (ringer-warp `4527bff34`, teliax/ringer-warp#501). That version accepts orders by LATA and carries the pinned numbers and per-order configuration these tools send. Against an older api-gateway, order inputs it does not know are refused with `INVALID_PAYLOAD`.
+
+### New tools
+
+- **Bulk number orders:** `num_order_capabilities`, `num_order_quote`, `num_order_submit`, `num_order_list`, `num_order_get`, `num_order_cancel`, `num_order_set_configuration`, `num_order_retry_configuration` and `num_order_numbers_csv`. Each order is for many local (`did`) or toll-free (`tfn`) numbers and runs in the background. This is unlike `num_bulk_order`, which buys numbers the caller has already chosen, in one request.
+  - **Limit:** no description names the per-order limit. The tools read it from `num_order_capabilities` (`max_quantity`).
+  - **Quote:** `num_order_quote` has no side effects. A problem with the order's configuration is reported in `configuration_problems`, and the price is still shown.
+  - **Submit:** `num_order_submit` sends `confirm_count`, which must equal `quantity`, and an `Idempotency-Key` of 1 to 200 characters. It uses the caller's key or generates one, and returns it.
+  - **Order inputs:**
+    - `numbers` pins up to 100 chosen numbers, given as 10 digits or `+1` and 10 digits, with `provider_by_tn` saying where each comes from.
+    - `criteria` takes `npa`, `nxx`, `rate_center`, `state`, `include_nearby` and `lata` for a local order, or `prefix` or `pattern` for a toll-free one. A local order needs `npa`, or `rate_center` with `state`, or `lata`.
+    - `configuration` covers `routing`, `cnam_lookup`, `caller_name`, `label` and `campaign_id`. `routing` is one shape per type: `trunk` needs `trunk_id`, only `forward` takes `forward_to`, and `reject` takes neither.
+  - **Progress:** `num_order_get` shows the API's 200-number page 50 at a time with `list_page`. Follow those pages before passing `numbers.next_cursor`, or numbers are skipped.
+  - **Configuration changes:** `num_order_set_configuration` replaces the whole configuration, and `{}` clears it. `num_order_retry_configuration` retries failed settings, and sending `reasons` requires `setting`.
+- **`num_list`** takes `order_id` (the numbers one order bought) and `configuration: needs_attention`.
+- **`num_search`** takes `lata`.
+- The `num_order` and `num_bulk_order` descriptions now point to `num_order_quote` for ordering many numbers.
+
 ## 1.3.0
 
 Every tool now matches WARP's published customer OpenAPI spec (`warp-customer.openapi.json`, 171 operations, ringer-warp `01f42a60d`; it differs from `b6abc1bd` only in marking `enabled` required on the auto-recharge request, which `bill_update_auto_recharge` already does, and in adding `requested_by_ringer` to brand and campaign access requests). Before this release several tools sent fields the API ignores, so a call could look successful while doing nothing. The tool count rises from 135 to 169. Two operations get no tool: `POST /v1/billing/payment-methods/session` and `POST /v1/billing/payment-methods`. They exist for the portal's card form, which sends the card number straight to the card vault; adding a card stays in the portal.

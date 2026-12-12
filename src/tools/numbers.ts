@@ -82,6 +82,17 @@ export function registerNumberTools(
           .boolean()
           .optional()
           .describe("Filter to numbers with (true) or without (false) SMS configuration"),
+        order_id: z
+          .string()
+          .refine(isValidUuid, "Must be a UUID")
+          .optional()
+          .describe("Only numbers bought by this bulk number order (num_order_list)"),
+        configuration: z
+          .enum(["needs_attention"])
+          .optional()
+          .describe(
+            "needs_attention: only numbers on which a setting of the bulk number order that bought them failed"
+          ),
         sort_by: z
           .enum([
             "tn",
@@ -111,7 +122,7 @@ export function registerNumberTools(
     {
       title: "Search available numbers",
       description:
-        "Search upstream inventory for PURCHASABLE telephone numbers by area code, rate center, locality, or pattern. Returns a paginated list of candidates you do not yet own; each names the provider that supplies it. Use this before ordering; then buy a candidate with num_order (TNIQ only) or many with num_bulk_order (pass each provider in provider_by_tn). For numbers you already own use num_list. Toll-free (type tfn): numbers already held by Ringer come first; the rest come from the toll-free registry, which returns at most 10 numbers per search. When the registry was searched the response carries per_search_limit=10: the results are a sample rather than the available stock, total_elements counts only the numbers returned, page has no effect, and repeating the search usually returns other numbers. When the registry cannot be searched, the answer is the numbers Ringer holds if there are any, otherwise 503 PROVIDER_UPSTREAM_ERROR; a pattern the registry refuses returns an empty list. Errors: PROVIDER_UPSTREAM_ERROR.",
+        "Search upstream inventory for PURCHASABLE telephone numbers by area code, city or rate center, LATA, or pattern. Returns a page of candidates you do not yet own; each names the provider that supplies it. Use this before ordering; then buy a candidate with num_order (TNIQ only) or many with num_bulk_order (pass each provider in provider_by_tn). For numbers you already own use num_list. Toll-free (type tfn): numbers already held by Ringer come first; the rest come from the toll-free registry, which returns at most 10 numbers per search. When the registry was searched the response carries per_search_limit=10: the results are a sample rather than the available stock, total_elements counts only the numbers returned, page has no effect, and repeating the search usually returns other numbers. When the registry cannot be searched, the answer is the numbers Ringer holds if there are any, otherwise 503 PROVIDER_UPSTREAM_ERROR; a pattern the registry refuses returns an empty list. Errors: PROVIDER_UPSTREAM_ERROR.",
       inputSchema: {
         type: z
           .enum(["did", "tfn"])
@@ -148,6 +159,13 @@ export function registerNumberTools(
           .optional()
           .describe(
             "LERG rate center name, e.g. \"DENVER\". Does not apply to toll-free"
+          ),
+        lata: z
+          .string()
+          .regex(/^[0-9]{3}$/, "Must be three digits")
+          .optional()
+          .describe(
+            "LATA, 3 digits (local only): alone, numbers in every state of the LATA (state, npa and nxx narrow it); with a place, limits the place to that LATA"
           ),
         pattern: z
           .string()
@@ -187,6 +205,7 @@ export function registerNumberTools(
       city,
       locality,
       rate_center,
+      lata,
       pattern,
       last_4_prefix,
       page,
@@ -201,6 +220,7 @@ export function registerNumberTools(
           city,
           locality,
           rate_center,
+          lata,
           pattern,
           last_4_prefix,
           page,
@@ -267,7 +287,7 @@ export function registerNumberTools(
     {
       title: "Order (assign) a number",
       description:
-        "Buy one telephone number and assign it to your account. THIS COSTS MONEY — purchase and recurring charges, so confirm the TN with the user first. TNIQ numbers only: buy a num_search candidate whose provider is INTELIQUENT with num_bulk_order. Every call sends an Idempotency-Key (see idempotency_key) and the result returns it. If the outcome is unknown (timeout, interrupted request, IDEMPOTENCY_IN_PROGRESS, 500), retry with the same tn, arguments and key: the number is never bought twice. Errors: TN_ALREADY_OWNED (409: already on your account; not bought again), TN_ALREADY_ASSIGNED (409: held elsewhere, not on your account), TN_UNAVAILABLE, PROVIDER_UPSTREAM_ERROR, IDEMPOTENCY_IN_PROGRESS (409: the same key is still running), IDEMPOTENCY_MISMATCH (409: the key already completed a different request within 24 hours; nothing was done), INTERNAL_ERROR (500: not assigned, or bought but not confirmed on your account; a same-key resend is safe; you are only billed for numbers on your account).",
+        "Buy one telephone number and assign it to your account. THIS COSTS MONEY — purchase and recurring charges, so confirm the TN with the user first. TNIQ numbers only: buy a num_search candidate whose provider is INTELIQUENT with num_bulk_order. For many numbers, or to have WARP pick them, use num_order_quote. Sends an Idempotency-Key (returned). If the outcome is unknown (timeout, interrupted request, IDEMPOTENCY_IN_PROGRESS, 500), retry with the same tn, arguments and key: the number is never bought twice. Errors: TN_ALREADY_OWNED (409: already on your account; not bought again), TN_ALREADY_ASSIGNED (409: held elsewhere, not on your account), TN_UNAVAILABLE, PROVIDER_UPSTREAM_ERROR, IDEMPOTENCY_IN_PROGRESS (409: the same key is still running), IDEMPOTENCY_MISMATCH (409: the key already completed a different request within 24 hours; nothing was done), INTERNAL_ERROR (500: not assigned, or bought but not confirmed on your account; a same-key resend is safe; you are only billed for numbers on your account).",
       inputSchema: {
         tn,
         idempotency_key: z
@@ -311,7 +331,7 @@ export function registerNumberTools(
     {
       title: "Bulk order (assign) numbers",
       description:
-        "Buy and assign up to 200 numbers. THIS COSTS MONEY (purchase and recurring charges per number): confirm the list with the user first. After an interruption, resend the same body and idempotency_key: numbers already bought under it report ok, not bought twice. Failures do not abort the batch; a summary block after the JSON lists counts, every failure and every non-ok extras outcome. Per-number errors include already_owned (on your account; not bought again), already_reserved (held elsewhere), unconfirmed (bought, not confirmed on your account, kept: check num_list before reordering), mirror_write_failed (bought, not recorded, given back), not_returned (bought, not recorded, giving it back failed: not on your account, may be held upstream; support reconciles it). Request errors: INVALID_REQUEST, MISSING_IDEMPOTENCY_KEY, INVALID_IDEMPOTENCY_KEY, TRUNK_UNOWNED (403), TRUNK_CLASS_MISMATCH (409; nothing bought), IDEMPOTENCY_IN_PROGRESS (409), IDEMPOTENCY_MISMATCH (409: key used with another body; nothing bought).",
+        "Buy and assign up to 200 numbers you chose; for WARP to find many, use num_order_quote. THIS COSTS MONEY (purchase and recurring charges per number): confirm the list with the user first. After an interruption, resend the same body and idempotency_key: numbers already bought under it report ok, not bought twice. Failures do not abort the batch; a summary after the JSON lists counts, failures and non-ok extras. Per-number errors include already_owned (on your account; not bought again), already_reserved (held elsewhere), unconfirmed (bought, not confirmed on your account, kept: check num_list before reordering), mirror_write_failed (bought, not recorded, given back), not_returned (bought, not recorded, return failed: not on your account; support reconciles it). Request errors: INVALID_REQUEST, MISSING_IDEMPOTENCY_KEY, INVALID_IDEMPOTENCY_KEY, TRUNK_UNOWNED (403), TRUNK_CLASS_MISMATCH (409; nothing bought), IDEMPOTENCY_IN_PROGRESS (409), IDEMPOTENCY_MISMATCH (409: key used with another body; nothing bought).",
       inputSchema: {
         idempotency_key: z
           .string()
