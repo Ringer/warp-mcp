@@ -4,7 +4,7 @@
 
 Adds `warp-mcp login` and `warp-mcp logout` (#14). One command signs you in to WARP in your browser, mints an API key, saves it, and connects every MCP client on the machine. It replaces setup's old dead end, which sent you to the marketing site to make a key by hand.
 
-**Requires WARP's server side of #14** (teliax/ringer-warp, branch `feat/warp-mcp-cli-login`: the `purpose=api_key` sign-in, `POST /oauth/api-key` and `POST /oauth/api-key/revoke`). Against an api-gateway without it, `login` fails at the browser step. `login --key` and the MCP server itself work with any api-gateway.
+**`login` and `logout` require api-gateway `v0.0.0-dd90231` or later** (ringer-warp `dd9023110`, teliax/ringer-warp#507, with the portal's approval page from #508). That version adds the `purpose=api_key` sign-in, `POST /oauth/api-key` and `POST /oauth/api-key/revoke`. Against an older api-gateway, `login` fails at the browser step. `login --key` and the MCP server itself work with any api-gateway.
 
 ### Commands
 
