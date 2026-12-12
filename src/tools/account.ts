@@ -34,7 +34,7 @@ export function registerAccountTools(
       };
       if (client.isAnonymous) {
         status.note =
-          "No API key configured. Run `npx warp-mcp setup` or set WARP_API_TOKEN. Keys are minted in the WARP portal under Settings → API Keys.";
+          "No API key configured. Run `npx warp-mcp login` or set WARP_API_TOKEN. Keys are made in the WARP portal at https://app.warp.ringer.tel/settings/api-keys.";
       } else {
         const probe = await client.get("/v1/network/ingress-ips");
         const failed =

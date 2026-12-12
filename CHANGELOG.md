@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.5.0
+
+Adds `warp-mcp login` and `warp-mcp logout` (#14). One command signs you in to WARP in your browser, mints an API key, saves it, and connects every MCP client on the machine. It replaces setup's old dead end, which sent you to the marketing site to make a key by hand.
+
+**Requires WARP's server side of #14** (teliax/ringer-warp, branch `feat/warp-mcp-cli-login`: the `purpose=api_key` sign-in, `POST /oauth/api-key` and `POST /oauth/api-key/revoke`). Against an api-gateway without it, `login` fails at the browser step. `login --key` and the MCP server itself work with any api-gateway.
+
+### Commands
+
+- **`warp-mcp login`:** RFC 8252 loopback sign-in with PKCE S256, using WARP's first-party warp-mcp client.
+  - A one-shot listener on `127.0.0.1` only, on a random port, waits 5 minutes for the browser. A request without the sign-in's `state` is answered and ignored, so it can't end the sign-in.
+  - The code is exchanged for a key at `POST /oauth/api-key`. A 429 doesn't consume the code, so it is retried up to 3 times (honouring `Retry-After`).
+  - Signing in again sends the saved `apiKeyId` as `replaces_key_id` (only when it is a UUID), and WARP revokes the old key in the same step. When WARP doesn't replace it (the new sign-in is in another account, or the old key was pasted), warp-mcp revokes the old key itself before overwriting it. A portal key is left alone, and you are told it is still live.
+  - The device name is the hostname, with control, format, bidi, private-use and line-separator characters removed, at most four combining marks, and at most 64 characters (`computer` if nothing is left).
+  - `--no-browser` prints the link. `--key` pastes a key, validated first.
+  - It shows a specific message for each failure: you cancelled, your role can't create API keys, timeout, expired sign-in, rate limiting, or network.
+- **`warp-mcp logout`:** revokes the saved key at `POST /oauth/api-key/revoke`, then removes `apiToken` and `apiKeyId` from `~/.warp-mcp/config.json` and the `warp` entries from detected clients. For a key made in the portal, or when WARP can't be reached, nothing is removed.
+- **`warp-mcp setup`:** signs in through the browser when no key is saved, or when you decline to keep the saved one, in place of the "Do you have a WARP API key?" menu.
+
+### One copy of the key per machine
+
+- Clients are now registered without the key: no `WARP_API_TOKEN` in Claude Code, Claude Desktop, Cursor, Codex or VS Code. The server reads `~/.warp-mcp/config.json`, so a replaced or revoked key leaves no stale copy behind.
+- `login`, `login --key` and `setup` remove the copy of the key from any existing `warp` entry that embeds `WARP_API_TOKEN`, without asking.
+  - The entry is otherwise kept as it was, including a pinned version and other env vars such as `WARP_API_BASE_URL`.
+  - JSON configs and Codex's `config.toml` are edited in place.
+  - Claude Code's entry is swapped through `claude mcp add-json` over stdin, so no key appears in a process's arguments, and the old entry is put back if the add fails.
+- `login` creates entries only for clients that have none.
+- The ChatGPT Desktop instructions and the printed manual config carry no key.
+- `login` warns when `WARP_API_TOKEN` is set in the shell, since it wins over the saved key.
+
+### Fixes
+
+- `~/.warp-mcp/config.json` is now readable only by its owner (0600; `~/.warp-mcp` is 0700).
+  - It is written to a new file and renamed into place, so a failed write leaves the old config whole.
+  - If the new key can't be saved, `login` revokes it rather than leave it live and held nowhere.
+  - If the previous key can't be revoked, `login` names it by the prefix the portal shows.
+- Setup no longer overwrites a client settings file it can't parse: VS Code's `settings.json` may hold comments, and it was replaced with only the `warp` entry.
+- The browser now opens without a shell, so the `&`s in the sign-in link survive (Windows uses `rundll32 url.dll,FileProtocolHandler`).
+- Every link to make a key points at `https://app.warp.ringer.tel/settings/api-keys`, never the marketing site. The "no API key" hints in tool errors and `warp_status` now name `warp-mcp login`.
+
 ## 1.4.0
 
 Adds bulk number orders: `/v1/number-orders` from teliax/ringer-warp#467, with its later additions of chosen numbers, per-order configuration, and ordering by rate center, place or LATA. With these, warp-mcp covers 178 of the 180 operations in the customer spec (ringer-warp `4527bff34`). The two `billing/payment-methods` card-form operations are still left out, as in 1.3.0. The tool count rises from 169 to 178.

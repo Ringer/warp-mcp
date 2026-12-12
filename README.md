@@ -7,18 +7,25 @@ Gives AI agents (Claude, Cursor, Copilot, Codex, ChatGPT) full access to the WAR
 ## Quick Start
 
 ```bash
-# Recommended: global install — the setup wizard runs automatically
-npm install -g warp-mcp
-
-# Or run the wizard explicitly / without installing
-npx -y warp-mcp setup
+npx -y warp-mcp login
 ```
 
-The wizard validates your API key, stores it in `~/.warp-mcp/config.json`, and registers the server with every MCP client it detects (Claude Code, Claude Desktop, Cursor, Codex, GitHub Copilot, ChatGPT Desktop).
+Your browser opens on the WARP portal. Sign in and approve the key, and warp-mcp:
 
-You need a WARP API key (`rk_...`) — mint one in the [WARP portal](https://app.warp.ringer.tel) under **Settings → API Keys**.
+- saves the new API key in `~/.warp-mcp/config.json`, readable only by you;
+- registers the server with every MCP client it detects (Claude Code, Claude Desktop, Cursor, Codex, GitHub Copilot, ChatGPT Desktop). No client config holds a copy of the key: the server reads it from that file.
 
-## One-command installs
+The key can do everything you can do in that account. It appears in the portal under **Settings → API Keys** as "Created by warp-mcp login", where you can revoke it. Approving needs the same API key access as making a key in the portal.
+
+| Command | What it does |
+|---|---|
+| `warp-mcp login` | Browser sign-in, as above. Signing in again replaces this computer's key. |
+| `warp-mcp login --no-browser` | Prints the sign-in link instead of opening it. Open it in a browser on the same computer. |
+| `warp-mcp login --key` | Paste a key made at [Settings → API Keys](https://app.warp.ringer.tel/settings/api-keys) instead. |
+| `warp-mcp logout` | Revokes the saved key and removes it, and the `warp` client entries, from this computer. A key made in the portal is revoked there instead. |
+| `warp-mcp setup` | The interactive wizard: keeps the saved key or signs in, then asks which clients to register. A global install (`npm install -g warp-mcp`) runs it. |
+
+## With a key you already have
 
 **Claude Code**
 
@@ -75,7 +82,7 @@ claude mcp add --transport http warp https://mcp.warp.ringer.tel/ \
 }
 ```
 
-Keys are minted in the [WARP portal](https://app.warp.ringer.tel) under **Settings → API Keys**.
+Keys are made in the [WARP portal](https://app.warp.ringer.tel/settings/api-keys) under **Settings → API Keys**, or by `warp-mcp login`.
 
 ## Tools
 
@@ -99,11 +106,11 @@ The server also ships a `warp-guide` prompt (and server instructions) with deep 
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `WARP_API_TOKEN` | — | API key (`rk_...`). Overrides `~/.warp-mcp/config.json` |
+| `WARP_API_TOKEN` | — | API key (`rk_...`). Overrides `~/.warp-mcp/config.json`, including a key from `warp-mcp login` |
 | `WARP_API_BASE_URL` | `https://api.warp.ringer.tel` | API base URL override |
 | `WARP_REQUEST_TIMEOUT_MS` | `30000` | Per-request timeout |
 
-Token resolution order: env var → `~/.warp-mcp/config.json` → unauthenticated (tools return guidance to run setup).
+Token resolution order: env var → `~/.warp-mcp/config.json` → unauthenticated (tools return guidance to run `warp-mcp login`).
 
 ## Development
 

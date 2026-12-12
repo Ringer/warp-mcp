@@ -5,19 +5,25 @@ MCP server for the Ringer WARP platform. Works with any MCP-capable client over 
 ## Requirements
 
 - Node.js >= 20 (`node --version`)
-- A WARP API key (`rk_...`) — mint one in the [WARP portal](https://app.warp.ringer.tel) under **Settings → API Keys**. Test keys start with `rk_test_`.
+- A WARP portal sign-in whose role can create API keys, for `warp-mcp login`; or a WARP API key (`rk_...`) made in the portal at [Settings → API Keys](https://app.warp.ringer.tel/settings/api-keys). Test keys start with `rk_test_`.
 
 ## Quick start (recommended)
 
 ```bash
-npm install -g warp-mcp
+npx -y warp-mcp login
 ```
 
-The interactive setup wizard runs automatically on global install (and can be re-run anytime with `warp-mcp setup`). It:
+This opens your browser on the WARP portal. After you sign in and approve, warp-mcp:
 
-1. Validates your API key against the live API
-2. Saves it to `~/.warp-mcp/config.json`
-3. Detects installed MCP clients and registers the server with the ones you pick
+1. receives a new API key for your account, named "warp-mcp on <this computer>";
+2. saves it to `~/.warp-mcp/config.json`, readable only by you;
+3. registers the server with every MCP client it detects. No client config holds a copy of the key, and any `warp` entry that held one is rewritten without it.
+
+Use `--no-browser` to print the link instead of opening it (open it in a browser on the same computer, since the sign-in returns to a local port), or `--key` to paste a key.
+
+`npm install -g warp-mcp` runs the interactive setup wizard, which you can re-run any time with `warp-mcp setup`. It keeps the saved key or signs you in the same way, then asks which clients to register.
+
+The per-client commands below take a key you already have. After `warp-mcp login`, leave out `WARP_API_TOKEN` and the server reads the saved key.
 
 ## Per-client setup
 
@@ -121,8 +127,10 @@ claude mcp add --transport http warp https://mcp.warp.ringer.tel/ \
 ## API key notes
 
 - Resolution order: `WARP_API_TOKEN` env var → `~/.warp-mcp/config.json` → unauthenticated (tools return setup guidance).
-- Keys cannot be created via the API — only in the [portal](https://app.warp.ringer.tel) (Settings → API Keys). Rotate or revoke compromised keys there immediately.
-- To update a stored key, run `warp-mcp setup` again, or edit `~/.warp-mcp/config.json`.
+- Keys are made by `warp-mcp login` or in the [portal](https://app.warp.ringer.tel/settings/api-keys) (Settings → API Keys). Revoke a compromised key there immediately.
+- A key from `warp-mcp login` can do everything you can do in that account. It is labelled "Created by warp-mcp login" in the portal. Signing in again on the same computer replaces it; `warp-mcp logout` revokes it.
+- To change the stored key, run `warp-mcp login` again (or `warp-mcp login --key`).
+- `WARP_API_TOKEN` wins over the saved key. Unset it if you sign in with `warp-mcp login`.
 
 ## Verifying the install
 
@@ -134,15 +142,17 @@ npx -y @modelcontextprotocol/inspector --cli npx -y warp-mcp --method tools/list
 
 ## Troubleshooting
 
-- **"Authentication failed" on every tool** — key is missing, revoked, or lacks scopes. Run `warp_status`, then `warp-mcp setup`.
+- **"Authentication failed" on every tool** — key is missing, revoked, or lacks scopes. Run `warp_status`, then `warp-mcp login`.
 - **Tools don't appear in the client** — restart the client after registering; verify with the Inspector command above.
 - **`npx` is slow to start** — install globally (`npm i -g warp-mcp`); the setup wizard then registers the global binary instead of npx.
 - **Corporate proxy/no TTY** — the postinstall wizard only runs in interactive terminals; set `WARP_API_TOKEN` via env and add the manual JSON config.
+- **`warp-mcp login` waits and times out** — the browser must be on the same computer, because the sign-in returns to `127.0.0.1`. Over SSH, use `warp-mcp login --key`.
+- **"Your role can't create API keys"** — ask an Owner or Admin for API key access, or for a key to use with `warp-mcp login --key`.
 
 ## Uninstalling
 
 ```bash
+warp-mcp logout                  # revokes the key and removes the client entries
 npm uninstall -g warp-mcp
 rm -rf ~/.warp-mcp
-claude mcp remove -s user warp   # plus remove the JSON entries from other clients
 ```
