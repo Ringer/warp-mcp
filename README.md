@@ -2,7 +2,7 @@
 
 MCP server for the [Ringer WARP platform](https://warp.ringer.tel) — SIP trunking, phone numbers, porting, messaging/10DLC, billing, and CDR analytics.
 
-Gives AI agents (Claude, Cursor, Copilot, Codex, ChatGPT) full access to the WARP Customer API: 169 tools covering trunk provisioning, number search, ordering and bulk changes, port-in lifecycle, 10DLC brand/campaign registration and number readiness, SMS sending, invoices and card payments, and call-detail analytics.
+Gives AI agents (Claude, Cursor, Copilot, Codex, ChatGPT) full access to the WARP Customer API: 178 tools covering trunk provisioning, number search, ordering and bulk changes, port-in lifecycle, 10DLC brand/campaign registration and number readiness, SMS sending, invoices and card payments, and call-detail analytics.
 
 ## Quick Start
 
@@ -86,6 +86,7 @@ Keys are minted in the [WARP portal](https://app.warp.ringer.tel) under **Settin
 | `msg_` | Messaging | 40 | Send SMS, message history, 10DLC brands/campaigns, shared records (access requests, claims, unlink), number attachment and readiness, reference data |
 | `num_` | Numbers | 16 | Search, price, order and release numbers; bulk order and route; per-TN voice/SMS config; port-out PINs |
 | `num_op_` | Number operations | 10 | Bulk changes to owned numbers (caller name, lookup, routing, release): preview, submit, progress, per-number results, inline edits |
+| `num_order_` | Bulk number orders | 9 | Order many local or toll-free numbers in the background: capabilities, quote, place, progress, cancel, per-order configuration and retries, delivered-numbers CSV |
 | `team_` | Team | 12 | Members, invitations, RBAC roles, HubSpot contacts |
 | `bill_` | Billing | 17 | Balance, ledger and statement, invoices (JSON, HTML, PDF), card payments and receipts, saved cards, auto-recharge |
 | `cdr_` | Analytics | 4 | Call detail records, statistics, trends, CSV export |

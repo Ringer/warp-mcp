@@ -1290,4 +1290,195 @@ describe("tools match the customer spec", () => {
       );
     }
   });
+
+  // -------------------------------------------------------------------
+  // Number orders (/v1/number-orders, ringer-warp#467)
+  // -------------------------------------------------------------------
+
+  it("num_order_submit sends the order, confirm_count and an Idempotency-Key, generated when omitted", async () => {
+    const order = { type: "did", quantity: 25, confirm_count: 25, criteria: { npa: "303", state: "CO" } };
+    const sent = await call("num_order_submit", order, { success: true, data: { id: UUID, status: "queued" } }, 202);
+    expect(sent.method).toBe("POST");
+    expect(sent.path).toBe("/v1/number-orders");
+    expect(sent.body).toEqual(order);
+    expect(sent.query).toEqual({});
+    const key = sent.headers["Idempotency-Key"];
+    expect(key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(sent.text).toContain(key);
+    expect(sent.isError).toBe(false);
+    fetchMock.mockReset();
+    const own = await call("num_order_submit", { type: "tfn", quantity: 3, confirm_count: 3, idempotency_key: "order-1" });
+    expect(own.headers["Idempotency-Key"]).toBe("order-1");
+    expect(own.body).toEqual({ type: "tfn", quantity: 3, confirm_count: 3 });
+  });
+
+  it("num_order_submit and num_order_quote pass pinned numbers, providers and the configuration through", async () => {
+    const order = {
+      type: "did",
+      quantity: 10,
+      numbers: ["3035550100", "+13035550101"],
+      provider_by_tn: { "3035550100": "INTELIQUENT" },
+      criteria: { rate_center: "Colorado Springs", state: "CO", include_nearby: true },
+      configuration: {
+        routing: { type: "trunk", trunk_id: UUID2 },
+        cnam_lookup: true,
+        caller_name: "ACME COFFEE",
+        label: "Spring promo",
+        campaign_id: "CABC123",
+      },
+    };
+    const quote = await call("num_order_quote", order);
+    expect(quote.body).toEqual(order);
+    fetchMock.mockReset();
+    const sent = await call("num_order_submit", { ...order, confirm_count: 10 });
+    expect(sent.body).toEqual({ ...order, confirm_count: 10 });
+    fetchMock.mockReset();
+    const forward = await call("num_order_quote", {
+      type: "did",
+      quantity: 2,
+      criteria: { lata: "656" },
+      configuration: { routing: { type: "forward", forward_to: "3035550199", forward_preserve_ani: false } },
+    });
+    expect(forward.body).toEqual({
+      type: "did",
+      quantity: 2,
+      criteria: { lata: "656" },
+      configuration: { routing: { type: "forward", forward_to: "3035550199", forward_preserve_ani: false } },
+    });
+  });
+
+  it("number order inputs carry the spec's limits", async () => {
+    await refused("num_order_submit", { type: "did", quantity: 5, criteria: { npa: "303" } });
+    await refused("num_order_submit", { type: "did", quantity: 0, confirm_count: 0, criteria: { npa: "303" } });
+    await refused("num_order_submit", { type: "tfn", quantity: 1, confirm_count: 1, idempotency_key: "" });
+    await refused("num_order_submit", { type: "tfn", quantity: 1, confirm_count: 1, idempotency_key: "k".repeat(201) });
+    await refused("num_order_quote", { type: "mobile", quantity: 1 });
+    await refused("num_order_quote", { type: "tfn", quantity: 1, criteria: { prefix: "900" } });
+    await refused("num_order_quote", { type: "did", quantity: 1, criteria: { npa: "30" } });
+    await refused("num_order_quote", { type: "did", quantity: 1, criteria: { lata: "65" } });
+    await refused("num_order_quote", { type: "did", quantity: 1, criteria: { npa: "303", city: "Denver" } });
+    await refused("num_order_quote", { type: "did", quantity: 1, criteria: { rate_center: "x".repeat(41), state: "CO" } });
+    await refused("num_order_quote", { type: "did", quantity: 101, numbers: Array.from({ length: 101 }, (_, i) => `30355${String(i).padStart(5, "0")}`) });
+    await refused("num_order_quote", { type: "did", quantity: 1, numbers: ["555-0100"] });
+    await refused("num_order_quote", { type: "did", quantity: 1, criteria: { npa: "303" }, configuration: { routing: { type: "trunk" } } });
+    await refused("num_order_quote", { type: "did", quantity: 1, criteria: { npa: "303" }, configuration: { routing: { type: "reject", trunk_id: UUID } } });
+    await refused("num_order_quote", { type: "did", quantity: 1, criteria: { npa: "303" }, configuration: { routing: { type: "trunk", trunk_id: "t1" } } });
+    await refused("num_order_quote", { type: "did", quantity: 1, criteria: { npa: "303" }, configuration: { label: "x".repeat(256) } });
+    await refused("num_order_quote", { type: "did", quantity: 1, criteria: { npa: "303" }, configuration: { e911: true } });
+    await refused("num_order_get", { order_id: UUID, state: "reserved" });
+    await refused("num_order_get", { order_id: "not-a-uuid" });
+    await refused("num_order_set_configuration", { order_id: UUID });
+    await refused("num_order_retry_configuration", { order_id: UUID, setting: "e911" });
+    await refused("num_order_retry_configuration", { order_id: UUID, reasons: ["campaign_not_active"] });
+    await refused("num_order_retry_configuration", { order_id: UUID, setting: "routing", reasons: Array(11).fill("r") });
+    const ok = await call("num_order_submit", { type: "tfn", quantity: 1, confirm_count: 1, idempotency_key: "k".repeat(200) });
+    expect(ok.headers["Idempotency-Key"]).toHaveLength(200);
+  });
+
+  it("num_order_set_configuration replaces the configuration; {} clears it", async () => {
+    const configuration = { routing: { type: "reject" }, label: "Batch 7" };
+    const sent = await call("num_order_set_configuration", { order_id: UUID, configuration });
+    expect(sent.method).toBe("PUT");
+    expect(sent.path).toBe(`/v1/number-orders/${UUID}/configuration`);
+    expect(sent.body).toEqual(configuration);
+    fetchMock.mockReset();
+    const cleared = await call("num_order_set_configuration", { order_id: UUID, configuration: {} });
+    expect(cleared.body).toEqual({});
+  });
+
+  it("num_order_retry_configuration sends only what it is given", async () => {
+    const all = await call("num_order_retry_configuration", { order_id: UUID });
+    expect(all.method).toBe("POST");
+    expect(all.path).toBe(`/v1/number-orders/${UUID}/configuration/retry`);
+    expect(all.body).toBeUndefined();
+    fetchMock.mockReset();
+    const some = await call("num_order_retry_configuration", { order_id: UUID, setting: "campaign", reasons: ["campaign_not_active"] });
+    expect(some.body).toEqual({ setting: "campaign", reasons: ["campaign_not_active"] });
+  });
+
+  it("num_list filters by number order and num_search by LATA", async () => {
+    const list = await call("num_list", { order_id: UUID, configuration: "needs_attention" });
+    expect(list.path).toBe("/v1/numbers");
+    expect(list.query).toEqual({ order_id: UUID, configuration: "needs_attention" });
+    fetchMock.mockReset();
+    const search = await call("num_search", { type: "did", lata: "656", state: "CO" });
+    expect(search.path).toBe("/v1/numbers/search");
+    expect(search.query).toMatchObject({ lata: "656", state: "CO" });
+    await refused("num_list", { order_id: "x" });
+    await refused("num_list", { configuration: "failed" });
+    await refused("num_search", { lata: "6560" });
+  });
+
+  it("num_order_quote posts the order without an Idempotency-Key and is read-only", async () => {
+    const sent = await call("num_order_quote", { type: "tfn", quantity: 100, criteria: { pattern: "855***RING" } });
+    expect(sent.method).toBe("POST");
+    expect(sent.path).toBe("/v1/number-orders/quote");
+    expect(sent.body).toEqual({ type: "tfn", quantity: 100, criteria: { pattern: "855***RING" } });
+    expect(sent.headers["Idempotency-Key"]).toBeUndefined();
+    const { tools } = await client.listTools();
+    for (const name of ["num_order_capabilities", "num_order_quote", "num_order_list", "num_order_get", "num_order_numbers_csv"]) {
+      expect(tools.find((t) => t.name === name)?.annotations?.readOnlyHint, name).toBe(true);
+    }
+    for (const name of ["num_order_submit", "num_order_cancel", "num_order_set_configuration", "num_order_retry_configuration"]) {
+      expect(tools.find((t) => t.name === name)?.annotations?.readOnlyHint, name).toBe(false);
+    }
+  });
+
+  it("the number order read and cancel tools call their routes", async () => {
+    const cases: Array<[string, Record<string, unknown>, string, string, Record<string, string>]> = [
+      ["num_order_capabilities", {}, "GET", "/v1/number-orders/capabilities", {}],
+      ["num_order_list", {}, "GET", "/v1/number-orders", {}],
+      ["num_order_get", { order_id: UUID }, "GET", `/v1/number-orders/${UUID}`, {}],
+      ["num_order_get", { order_id: UUID, state: "failed", cursor: "c2" }, "GET", `/v1/number-orders/${UUID}`, { state: "failed", cursor: "c2" }],
+      ["num_order_cancel", { order_id: UUID }, "POST", `/v1/number-orders/${UUID}/cancel`, {}],
+      ["num_order_numbers_csv", { order_id: UUID }, "GET", `/v1/number-orders/${UUID}/numbers.csv`, {}],
+    ];
+    for (const [name, args, method, path, query] of cases) {
+      fetchMock.mockReset();
+      const r = await call(name, args);
+      expect(r.method, name).toBe(method);
+      expect(r.path, name).toBe(path);
+      expect(r.query, name).toEqual(query);
+      if (name === "num_order_cancel") expect(r.body, name).toBeUndefined();
+    }
+  });
+
+  it("num_order_numbers_csv returns the CSV text", async () => {
+    const csv = "number,delivered_at,picked_by\n+18885550100,2026-12-08T17:00:00Z,customer\n";
+    const sent = await call("num_order_numbers_csv", { order_id: UUID }, csv);
+    expect(sent.text).toContain("+18885550100,2026-12-08T17:00:00Z,customer");
+  });
+
+  it("num_order_get pages the API's 200-number page itself, so the cursor never skips numbers", async () => {
+    const items = Array.from({ length: 200 }, (_, i) => ({
+      number: `+1303555${String(i).padStart(4, "0")}`,
+      state: "delivered",
+    }));
+    const res = { success: true, data: { id: UUID, status: "running", numbers: { items, next_cursor: "c2" } } };
+    const sent = await call("num_order_get", { order_id: UUID, list_page: 4 }, res);
+    expect(sent.query).toEqual({});
+    const shown = JSON.parse(sent.text).data.numbers;
+    expect(shown.next_cursor).toBe("c2");
+    expect(shown.items._meta.list_pages).toBe(4);
+    expect(shown.items.items[0].number).toBe("+13035550150");
+    expect(shown.items.items).toHaveLength(50);
+  });
+
+  it("number order descriptions read the limit, quote first and state billing plainly", async () => {
+    for (const name of ["num_order_capabilities", "num_order_quote", "num_order_submit"]) {
+      const d = await description(name);
+      // A quantity limit, not an HTTP status such as "(500)".
+      expect(d, name).not.toMatch(/(?<!\()\b(?:500|1,?000)\b/);
+      expect(d, name).toContain("max_quantity");
+    }
+    expect(await description("num_order_submit")).toContain("num_order_quote");
+    expect(await description("num_order_submit")).toContain("pays only for numbers delivered");
+    expect(await description("num_order_get")).toContain("list_page");
+    expect(await description("num_order_quote")).toContain("configuration_problems");
+    expect(await description("num_order_submit")).toContain("never replaced");
+    expect(await description("num_order_set_configuration")).toContain("{}");
+    for (const name of ["num_order", "num_bulk_order"]) {
+      expect(await description(name), name).toContain("num_order_quote");
+    }
+  });
 });
