@@ -153,6 +153,7 @@ npx -y @modelcontextprotocol/inspector --cli npx -y warp-mcp --method tools/list
 - **Tools don't appear in the client** — restart the client after registering; verify with the Inspector command above.
 - **`npx` is slow to start** — install globally (`npm i -g warp-mcp`), then set the client's `warp` entry to command `warp-mcp` with no args (or remove the entry and run `warp-mcp login`, which registers the global command).
 - **A client fails to start warp with "spawn warp-mcp ENOENT"** — its entry names a bare `warp-mcp` that isn't installed (what `npx -y warp-mcp login` wrote in 1.5.0). Run `npx -y warp-mcp@latest login` again and it switches that entry to `npx -y warp-mcp`.
+- **`npx -y warp-mcp login` prints nothing and hangs, or clients run an old server** — an older global copy is installed (`npm ls -g warp-mcp`), and npx runs a global copy of a bare package name whatever its version. Versions before 1.5.0 have no `login`. Run `npm install -g warp-mcp@latest` (or `npm uninstall -g warp-mcp`), then `warp-mcp login` again (#18).
 - **No browser on this machine** — set `WARP_API_TOKEN` via env and add the manual JSON config, or use `warp-mcp login --key`.
 - **`warp-mcp login` waits and times out** — the browser must be on the same computer, because the sign-in returns to `127.0.0.1`. Over SSH, use `warp-mcp login --key`.
 - **"Your role can't create API keys"** — ask an Owner or Admin for API key access, or for a key to use with `warp-mcp login --key`.
