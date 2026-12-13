@@ -70,18 +70,31 @@ export function maskToken(token: string): string {
   return token.substring(0, 4) + "..." + token.substring(token.length - 4);
 }
 
-export async function validateToken(
+/**
+ * What WARP says about a key. A 403 is a working key whose scopes don't cover
+ * the test call (a messaging-only key, say), unless its allowed_ips shut out
+ * this machine. Only a 401 means WARP doesn't know the key.
+ */
+export type KeyCheck = "ok" | "narrow" | "ip_blocked" | "rejected" | "unreachable";
+
+export async function checkKey(
   token: string,
   deps: Pick<LoginDeps, "baseUrl" | "fetch">
-): Promise<boolean> {
+): Promise<KeyCheck> {
   try {
     const response = await deps.fetch(`${deps.baseUrl}${VALIDATION_ENDPOINT}`, {
       headers: { Authorization: "Bearer " + token },
       signal: AbortSignal.timeout(10000),
     });
-    return response.ok;
+    if (response.ok) return "ok";
+    if (response.status === 401) return "rejected";
+    if (response.status === 403) {
+      const body = await response.text().catch(() => "");
+      return body.includes("IP_NOT_ALLOWED") ? "ip_blocked" : "narrow";
+    }
+    return "unreachable";
   } catch {
-    return false;
+    return "unreachable";
   }
 }
 
@@ -241,7 +254,8 @@ export async function loginWithBrowser(
   }
 
   const issued = exchanged.key;
-  if (!(await validateToken(issued.key, deps))) {
+  const check = await checkKey(issued.key, deps);
+  if (check !== "ok" && check !== "narrow") {
     log("  ⚠ The new key didn't answer a test call to WARP. It is saved anyway;");
     log("    run `warp-mcp setup` later to check it.");
   }
@@ -287,9 +301,19 @@ export async function loginWithPastedKey(
     return null;
   }
   log("  Validating...");
-  if (!(await validateToken(token, deps))) {
+  const check = await checkKey(token, deps);
+  if (check === "rejected") {
     log("  ✗ WARP rejected that key. Check it and try again.");
     log(`    Keys are made at ${API_KEYS_PAGE}.`);
+    return null;
+  }
+  if (check === "ip_blocked") {
+    log("  ✗ That key only works from the IP addresses it allows, and this computer isn't one.");
+    log(`    Add this computer's address to the key at ${API_KEYS_PAGE}, or use another key.`);
+    return null;
+  }
+  if (check === "unreachable") {
+    log("  ✗ Couldn't reach WARP to check that key. Try again in a moment.");
     return null;
   }
   const saved = readSavedConfig(deps.configFile);
@@ -298,6 +322,9 @@ export async function loginWithPastedKey(
   delete next.apiKeyId;
   writeSavedConfig(next, deps.configFile);
   log("  ✓ Key validated");
+  if (check === "narrow") {
+    log("    Its scopes are narrow: tools outside them will answer 403.");
+  }
   log(`  ✓ Saved to ${tildePath(deps.configFile)}`);
   warnIfEnvOverrides(log);
   return { token };

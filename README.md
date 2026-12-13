@@ -13,7 +13,14 @@ npx -y warp-mcp login
 Your browser opens on the WARP portal. Sign in and approve the key, and warp-mcp:
 
 - saves the new API key in `~/.warp-mcp/config.json`, readable only by you;
-- registers the server with every MCP client it detects (Claude Code, Claude Desktop, Cursor, Codex, GitHub Copilot, ChatGPT Desktop). No client config holds a copy of the key: the server reads it from that file.
+- registers the server with the MCP clients it finds, so no client config holds a copy of the key (the server reads it from that file):
+  - Claude Code and Codex, when their command is installed;
+  - Claude Desktop, Cursor and GitHub Copilot (VS Code), when their config file already exists. A VS Code `settings.json` with comments is left untouched;
+  - ChatGPT Desktop can't be configured from outside: warp-mcp prints the steps to add it by hand.
+
+A `warp` entry that carries its own `WARP_API_TOKEN`, a narrower key say, is left as it is.
+
+Under `npx`, clients are registered to start the server with `npx -y warp-mcp`. After `npm install -g warp-mcp`, they start the global `warp-mcp` instead; the install itself doesn't sign in, so run `warp-mcp login` next.
 
 The key can do everything you can do in that account. It appears in the portal under **Settings → API Keys** as "Created by warp-mcp login", where you can revoke it. Approving needs the same API key access as making a key in the portal.
 
@@ -22,8 +29,8 @@ The key can do everything you can do in that account. It appears in the portal u
 | `warp-mcp login` | Browser sign-in, as above. Signing in again replaces this computer's key. |
 | `warp-mcp login --no-browser` | Prints the sign-in link instead of opening it. Open it in a browser on the same computer. |
 | `warp-mcp login --key` | Paste a key made at [Settings → API Keys](https://app.warp.ringer.tel/settings/api-keys) instead. |
-| `warp-mcp logout` | Revokes the saved key and removes it, and the `warp` client entries, from this computer. A key made in the portal is revoked there instead. |
-| `warp-mcp setup` | The interactive wizard: keeps the saved key or signs in, then asks which clients to register. A global install (`npm install -g warp-mcp`) runs it. |
+| `warp-mcp logout` | Revokes the saved key and removes it, and the `warp` client entries that use it, from this computer. A key made in the portal is revoked there instead. |
+| `warp-mcp setup` | The interactive wizard: keeps the saved key or signs in, then asks which clients to register. |
 
 ## With a key you already have
 
