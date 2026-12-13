@@ -7,7 +7,7 @@ Gives AI agents (Claude, Cursor, Copilot, Codex, ChatGPT) full access to the WAR
 ## Quick Start
 
 ```bash
-npx -y warp-mcp login
+npx -y warp-mcp@latest login
 ```
 
 Your browser opens on the WARP portal. Sign in and approve the key, and warp-mcp:
@@ -20,7 +20,7 @@ Your browser opens on the WARP portal. Sign in and approve the key, and warp-mcp
 
 A `warp` entry that carries its own `WARP_API_TOKEN`, a narrower key say, is left as it is.
 
-Under `npx`, clients are registered to start the server with `npx -y warp-mcp`. After `npm install -g warp-mcp`, they start the global `warp-mcp` instead; the install itself doesn't sign in, so run `warp-mcp login` next.
+Under `npx`, clients are registered to start the server with `npx -y warp-mcp@latest`. The `@latest` matters: for a bare `npx warp-mcp`, npx runs any global copy, however old. After `npm install -g warp-mcp`, they start the global `warp-mcp` instead; the install itself doesn't sign in, so run `warp-mcp login` next.
 
 The key can do everything you can do in that account. It appears in the portal under **Settings → API Keys** as "Created by warp-mcp login", where you can revoke it. Approving needs the same API key access as making a key in the portal.
 
@@ -37,10 +37,10 @@ The key can do everything you can do in that account. It appears in the portal u
 **Claude Code**
 
 ```bash
-claude mcp add -s user warp -e WARP_API_TOKEN=rk_your_key -- npx -y warp-mcp
+claude mcp add -s user warp -e WARP_API_TOKEN=rk_your_key -- npx -y warp-mcp@latest
 ```
 
-**Cursor** — [click to install](cursor://anysphere.cursor-deeplink/mcp/install?name=warp&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIndhcnAtbWNwIl0sImVudiI6eyJXQVJQX0FQSV9UT0tFTiI6IllPVVJfV0FSUF9BUElfS0VZIn19) (then replace `YOUR_WARP_API_KEY`)
+**Cursor** — [click to install](cursor://anysphere.cursor-deeplink/mcp/install?name=warp&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIndhcnAtbWNwQGxhdGVzdCJdLCJlbnYiOnsiV0FSUF9BUElfVE9LRU4iOiJZT1VSX1dBUlBfQVBJX0tFWSJ9fQ==) (then replace `YOUR_WARP_API_KEY`)
 
 **Manual (any MCP client)**
 
@@ -49,7 +49,7 @@ claude mcp add -s user warp -e WARP_API_TOKEN=rk_your_key -- npx -y warp-mcp
   "mcpServers": {
     "warp": {
       "command": "npx",
-      "args": ["-y", "warp-mcp"],
+      "args": ["-y", "warp-mcp@latest"],
       "env": { "WARP_API_TOKEN": "rk_your_key" }
     }
   }

@@ -22,7 +22,7 @@ NEVER guess customer UUIDs, trunk IDs, telephone numbers, balances, port statuse
 
 ## Authentication
 
-- Every tool sends \`Authorization: Bearer rk_...\` using the configured WARP API key (\`WARP_API_TOKEN\` env var, or the key \`npx warp-mcp login\` saves).
+- Every tool sends \`Authorization: Bearer rk_...\` using the configured WARP API key (\`WARP_API_TOKEN\` env var, or the key \`npx -y warp-mcp@latest login\` saves).
 - Keys are made in two places: the WARP customer portal under **Settings → API Keys**, or \`warp-mcp login\` run on the user's own computer, a browser sign-in that makes a key labelled "Created by warp-mcp login" and saves it in \`~/.warp-mcp/config.json\` (\`warp-mcp logout\` revokes it). The \`key_\` tools list, inspect and audit keys but CANNOT create, rotate or revoke them: send users to the portal, or to \`warp-mcp login\` / \`warp-mcp logout\`, for that.
 - Test keys are prefixed \`rk_test_...\`; live keys \`rk_...\`. Key secrets are never returned by any endpoint — listings show only prefixes.
 - Each key carries a scope set (e.g. \`team:read\`, \`api_keys:read\`). A 401/403 usually means a missing scope or a revoked key. \`acct_list_scopes\` returns the full scope catalog.
