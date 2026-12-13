@@ -2,6 +2,7 @@ import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import {
   detectMcpClients,
+  hasStrandedCommand,
   printManualConfig,
   removeEmbeddedKeys,
   type McpClient,
@@ -51,8 +52,9 @@ export async function runSetup(): Promise<void> {
   }
 
   const clients = detectMcpClients();
-  reportEmbeddedKeys(clients);
-  await chooseClients(clients);
+  const ownKeys = [existing, currentKey()];
+  reportEmbeddedKeys(clients, ownKeys);
+  await chooseClients(clients, ownKeys);
 }
 
 /** `warp-mcp login [--no-browser | --key]`: sign in, then connect every client. */
@@ -68,6 +70,7 @@ export async function runLogin(argv: string[]): Promise<void> {
   }
 
   console.log("\n  WARP MCP — Sign in\n");
+  const previous = currentKey();
   const result = flags.has("--key")
     ? await loginWithPastedKey(await ask("  Enter your API key: "))
     : await loginWithBrowser({ noBrowser: flags.has("--no-browser") });
@@ -76,12 +79,17 @@ export async function runLogin(argv: string[]): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  registerEverywhere(detectMcpClients());
+  registerEverywhere(detectMcpClients(), [previous, result.token]);
+}
+
+function currentKey(): string | null {
+  return savedToken(readSavedConfig());
 }
 
 /** `warp-mcp logout`: revoke the saved key, remove it and the client entries. */
 export async function runLogout(): Promise<void> {
   console.log("\n  WARP MCP — Sign out\n");
+  const signedOut = currentKey();
   const outcome = await logout();
   if (outcome === "failed") {
     console.log();
@@ -91,41 +99,65 @@ export async function runLogout(): Promise<void> {
   if (outcome === "logged_out") {
     const removed: string[] = [];
     const failed: string[] = [];
+    const kept: { name: string; key: string }[] = [];
     for (const c of detectMcpClients()) {
       if (c.manual || !c.isRegistered()) continue;
+      // An entry with its own key doesn't depend on the one just revoked.
+      const key = c.embeddedKey();
+      if (key !== null && key !== signedOut) {
+        kept.push({ name: c.name, key });
+        continue;
+      }
       (c.unregister() && !c.isRegistered() ? removed : failed).push(c.name);
     }
     if (removed.length) console.log(`  ✓ Removed warp from ${removed.join(", ")}`);
     if (failed.length) console.log(`  ✗ Couldn't remove warp from ${failed.join(", ")}`);
+    for (const k of kept) {
+      console.log(`  – Left warp in ${k.name}: it runs on its own key${shown(k.key)}.`);
+    }
   }
   console.log();
 }
 
-function reportEmbeddedKeys(clients: McpClient[]): void {
-  const { fixed, failed } = removeEmbeddedKeys(clients);
+/** This machine's saved key, before and after a sign-in. */
+type OwnKeys = (string | null | undefined)[];
+
+function shown(key: string): string {
+  return key ? ` (${maskToken(key)})` : "";
+}
+
+/** Strips this machine's key from client entries; reports what it did. */
+function reportEmbeddedKeys(clients: McpClient[], ownKeys: OwnKeys): void {
+  const { fixed, failed, kept } = removeEmbeddedKeys(clients, ownKeys);
   if (fixed.length) {
     console.log(`  ✓ Removed the copy of the key from ${fixed.join(", ")} (it now reads the saved key)`);
   }
   if (failed.length) {
     console.log(`  ✗ Couldn't remove the copy of the key from ${failed.join(", ")}`);
   }
+  for (const k of kept) {
+    console.log(`  – ${k.name} keeps its own WARP key${shown(k.key)}; left as is.`);
+    console.log("    Remove WARP_API_TOKEN from its warp entry to use the saved key instead.");
+  }
 }
 
-function registerEverywhere(clients: McpClient[]): void {
+export function registerEverywhere(clients: McpClient[], ownKeys: OwnKeys): void {
   if (clients.length === 0) {
     console.log("\n  No supported MCP clients detected.");
     printManualConfig();
     return;
   }
-  // Entries that hold a key lose it in place (keeping a pinned version or
-  // other settings); only clients without an entry get a new one.
-  removeEmbeddedKeys(clients);
+  // Entries holding this machine's key lose it in place (keeping a pinned
+  // version or other settings); entries holding another key are left alone.
+  reportEmbeddedKeys(clients, ownKeys);
   const done: string[] = [];
   const failed: string[] = [];
   for (const c of clients) {
     if (c.manual) continue;
-    // A keyless entry is already right; leave its command and args as they are.
-    if (c.isRegistered() && !c.hasEmbeddedKey()) {
+    if (hasOwnKey(c, ownKeys)) continue;
+    // A keyless entry is already right, unless it names a bare `warp-mcp`
+    // this machine doesn't have (written by 1.5.0 run through npx).
+    if (c.isRegistered() && c.embeddedKey() === null && !hasStrandedCommand(c)) {
       done.push(c.name);
       continue;
     }
@@ -137,7 +169,13 @@ function registerEverywhere(clients: McpClient[]): void {
   console.log("\n  Restart your MCP clients to load the WARP tools.\n");
 }
 
-async function chooseClients(clients: McpClient[]): Promise<void> {
+/** True when the entry holds a key other than this machine's: set up on purpose. */
+function hasOwnKey(c: McpClient, ownKeys: OwnKeys): boolean {
+  const key = c.embeddedKey();
+  return key !== null && !ownKeys.includes(key);
+}
+
+async function chooseClients(clients: McpClient[], ownKeys: OwnKeys): Promise<void> {
   if (clients.length === 0) {
     console.log("\n  No supported MCP clients detected.");
     printManualConfig();
@@ -174,6 +212,10 @@ async function chooseClients(clients: McpClient[]): Promise<void> {
   }
 
   for (const client of selected) {
+    if (hasOwnKey(client, ownKeys)) {
+      console.log(`  – ${client.name} keeps its own WARP key${shown(client.embeddedKey() ?? "")}; left as is.`);
+      continue;
+    }
     console.log(
       client.register()
         ? `  ✓ Registered with ${client.name}`

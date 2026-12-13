@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.5.1
+
+Fixes from WARP's review of the 1.5.0 docs (#16).
+
+### Fixes
+
+- **`npx -y warp-mcp login` no longer registers a command that disappears.** While npx runs a package it puts its cache on `PATH`, so 1.5.0's `which warp-mcp` check always passed and clients were registered to run a bare `warp-mcp`, which is gone once npx exits (spawn ENOENT), or which runs an old global copy if one exists.
+  - Clients now get `npx -y warp-mcp`, unless this run is itself a global install found on `PATH`. npm's `_npx` cache and project `node_modules/.bin` directories don't count.
+  - `login` repairs an entry 1.5.0 left behind: a keyless `warp` entry whose bare `warp-mcp` isn't installed is re-registered, keeping its other settings. A working entry, such as a pinned version, is still left alone.
+- **`warp-mcp login --key` accepts keys with narrow scopes.** The test call needs `trunks:read`, so a messaging-only or billing-only key was refused.
+  - A 403 now means the key works but its scopes are narrow, and it is saved with a note.
+  - A key whose `allowed_ips` shut out this computer is refused with that reason.
+  - When WARP can't be reached, `login --key` says so instead of "WARP rejected that key".
+- **A client entry holding a different key is left alone.** `login` and `setup` remove `WARP_API_TOKEN` only when it is this computer's saved key, old or new. An entry set up with its own key, a narrower one say, keeps it, and `login` says so.
+  - `logout` leaves those entries in place too, since they don't use the key it revokes.
+  - In the `setup` menu, picking such a client leaves it as it is.
+- **The knowledge text says where keys come from.** It said keys are made "ONLY in the WARP customer portal", and the hosted gateway serves it to every connector. It now names `warp-mcp login` too, and `warp-mcp logout` for revoking.
+- **A global install no longer claims to run setup.** npm runs install scripts with piped stdio, so the wizard never started. `postinstall` now only prints the next step, `warp-mcp login`, which npm shows only with `--foreground-scripts`. README and INSTALL say to install, then run `warp-mcp login`.
+- **README and INSTALL list which clients `login` registers.** Claude Code and Codex need their command installed; Claude Desktop, Cursor and VS Code need their config file to exist; a VS Code `settings.json` with comments is skipped; ChatGPT Desktop gets printed steps.
+
 ## 1.5.0
 
 Adds `warp-mcp login` and `warp-mcp logout` (#14). One command signs you in to WARP in your browser, mints an API key, saves it, and connects every MCP client on the machine. It replaces setup's old dead end, which sent you to the marketing site to make a key by hand.

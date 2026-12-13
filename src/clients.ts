@@ -3,9 +3,10 @@
 // replaces the key, or a logout, never leaves a dead or stray copy behind in
 // a client's config (Ringer/warp-mcp#14).
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync, execSync } from "node:child_process";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { CONFIG_FILE } from "./config.js";
 import { ICON_DARK_DATA_URI } from "./icons.js";
 
@@ -20,8 +21,13 @@ export interface McpClient {
   register(): boolean;
   /** True when a warp entry exists. */
   isRegistered(): boolean;
-  /** True when the warp entry carries a WARP_API_TOKEN copy of the key. */
-  hasEmbeddedKey(): boolean;
+  /**
+   * The WARP_API_TOKEN the warp entry carries; null when it carries none, ""
+   * when it carries one this can't read (a Codex inline env table).
+   */
+  embeddedKey(): string | null;
+  /** The warp entry's command, or null without an entry. */
+  command(): string | null;
   /** Rewrites the warp entry without its WARP_API_TOKEN, keeping the rest. */
   removeEmbeddedKey(): boolean;
   /** Removes the warp entry. */
@@ -32,12 +38,77 @@ function home(): string {
   return process.env.HOME || process.env.USERPROFILE || "";
 }
 
-// Prefer the globally installed binary; fall back to npx for one-off runs.
-export function getServerCommand(): { command: string; args: string[] } {
-  if (commandExists("warp-mcp")) {
-    return { command: "warp-mcp", args: [] };
+/** Where getServerCommand looks; a parameter so tests can stand in for the machine. */
+export interface CommandEnv {
+  /** This module's own file: under npx it sits in npm's `_npx` cache. */
+  selfPath: string;
+  /** PATH as the client will see it, more or less. */
+  pathEnv: string;
+  platform: NodeJS.Platform;
+  /** npm_command: "exec" while npx or `npm exec` runs us. */
+  npmCommand?: string;
+  isFile(path: string): boolean;
+}
+
+function currentCommandEnv(): CommandEnv {
+  return {
+    selfPath: fileURLToPath(import.meta.url),
+    pathEnv: process.env.PATH ?? process.env.Path ?? "",
+    platform: process.platform,
+    npmCommand: process.env.npm_command,
+    isFile: (p) => {
+      try {
+        return statSync(p).isFile();
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+/**
+ * True for a directory that is gone, or not on PATH, once the command that
+ * put it there exits: npx's `_npx` cache, a project's `node_modules/.bin`.
+ */
+export function isTransientPath(path: string): boolean {
+  const parts = path.split(/[\\/]+/);
+  return (
+    parts.includes("_npx") ||
+    parts.some((p, i) => p === "node_modules" && parts[i + 1] === ".bin")
+  );
+}
+
+/**
+ * The command clients should start the server with. The bare `warp-mcp` only
+ * when this run is that global install: under npx, npx puts its cache on PATH,
+ * so a bare command would resolve now and be gone once npx exits; and a stale
+ * global copy found beside an npx run would silently run an old version
+ * (Ringer/warp-mcp#16).
+ */
+export function getServerCommand(
+  env: CommandEnv = currentCommandEnv()
+): { command: string; args: string[] } {
+  const npx = { command: "npx", args: ["-y", "warp-mcp"] };
+  if (env.npmCommand === "exec" || isTransientPath(env.selfPath)) return npx;
+  const delimiter = env.platform === "win32" ? ";" : ":";
+  const names =
+    env.platform === "win32" ? ["warp-mcp.cmd", "warp-mcp.exe", "warp-mcp"] : ["warp-mcp"];
+  for (const dir of env.pathEnv.split(delimiter)) {
+    if (!dir || isTransientPath(dir)) continue;
+    const sep = env.platform === "win32" ? "\\" : "/";
+    if (names.some((n) => env.isFile(dir.replace(/[\\/]+$/, "") + sep + n))) {
+      return { command: "warp-mcp", args: [] };
+    }
   }
-  return { command: "npx", args: ["-y", "warp-mcp"] };
+  return npx;
+}
+
+/**
+ * True when an entry runs the bare `warp-mcp` but this machine has no global
+ * install for it to find: what 1.5.0 wrote when run through npx.
+ */
+export function hasStrandedCommand(client: McpClient, env?: CommandEnv): boolean {
+  return client.command() === "warp-mcp" && getServerCommand(env).command !== "warp-mcp";
 }
 
 function commandExists(cmd: string): boolean {
@@ -95,6 +166,17 @@ export function keyless(entry: Json): Json {
   return out;
 }
 
+function entryKey(entry: Json | null): string | null {
+  const env = asObject(entry?.env);
+  if (!env || !(TOKEN_ENV in env)) return null;
+  return typeof env[TOKEN_ENV] === "string" ? (env[TOKEN_ENV] as string) : "";
+}
+
+function entryCommand(entry: Json | null): string | null {
+  if (!entry) return null;
+  return typeof entry.command === "string" ? entry.command : "";
+}
+
 /** A client whose servers live in a JSON object at `serversKey`. */
 export function jsonFileClient(
   name: string,
@@ -127,10 +209,8 @@ export function jsonFileClient(
       }
     },
     isRegistered: () => entry() !== null,
-    hasEmbeddedKey: () => {
-      const env = asObject(entry()?.env);
-      return !!env && TOKEN_ENV in env;
-    },
+    embeddedKey: () => entryKey(entry()),
+    command: () => entryCommand(entry()),
     removeEmbeddedKey() {
       const data = readJsonFile(path);
       const e = data ? asObject(asObject(data[serversKey])?.[SERVER_KEY]) : null;
@@ -209,10 +289,8 @@ function claudeCodeClient(): McpClient {
       return replace({ type: "stdio", ...keyless(entry() ?? {}), command, args });
     },
     isRegistered: () => entry() !== null,
-    hasEmbeddedKey: () => {
-      const env = asObject(entry()?.env);
-      return !!env && TOKEN_ENV in env;
-    },
+    embeddedKey: () => entryKey(entry()),
+    command: () => entryCommand(entry()),
     removeEmbeddedKey: () => {
       const e = entry();
       return e ? replace(keyless(e)) : false;
@@ -272,20 +350,40 @@ export function stripCodexToken(toml: string): string | null {
   return removed ? out.join("") : null;
 }
 
-/** `KEY = "value"` pairs of [mcp_servers.warp.env], except the key. */
-export function codexWarpEnv(toml: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  let inEnv = false;
+/** `KEY = "value"` string pairs of one TOML table. */
+function codexTable(toml: string, table: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  let inTable = false;
   for (const line of toml.split(/\r?\n/)) {
     const header = line.match(/^\s*\[\s*([^\]]+?)\s*\]/);
     if (header) {
-      inEnv = header[1].replace(/"/g, "") === `mcp_servers.${SERVER_KEY}.env`;
+      inTable = header[1].replace(/"/g, "") === table;
       continue;
     }
-    const kv = inEnv && line.match(/^\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*"((?:[^"\\]|\\.)*)"\s*$/);
-    if (kv && kv[1] !== TOKEN_ENV) env[kv[1]] = kv[2].replace(/\\(.)/g, "$1");
+    const kv = inTable && line.match(/^\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*"((?:[^"\\]|\\.)*)"\s*$/);
+    if (kv) out[kv[1]] = kv[2].replace(/\\(.)/g, "$1");
   }
+  return out;
+}
+
+/** `KEY = "value"` pairs of [mcp_servers.warp.env], except the key. */
+export function codexWarpEnv(toml: string): Record<string, string> {
+  const env = codexTable(toml, `mcp_servers.${SERVER_KEY}.env`);
+  delete env[TOKEN_ENV];
   return env;
+}
+
+/** The key [mcp_servers.warp] carries: null for none, "" for one this can't read. */
+export function codexWarpKey(toml: string): string | null {
+  if (!codexWarpSection(toml).some((l) => l.includes(TOKEN_ENV))) return null;
+  return codexTable(toml, `mcp_servers.${SERVER_KEY}.env`)[TOKEN_ENV] ?? "";
+}
+
+/** The command of [mcp_servers.warp], or null without the table. */
+export function codexWarpCommand(toml: string): string | null {
+  const lines = toml.split(/\r?\n/);
+  if (!lines.some((l) => /^\s*\[\s*mcp_servers\.("?)warp\1\s*\]/.test(l))) return null;
+  return codexTable(toml, `mcp_servers.${SERVER_KEY}`).command ?? "";
 }
 
 function findCodexBinary(): { bin: string; label: string } | null {
@@ -355,7 +453,8 @@ function codexClient(bin: string, label: string): McpClient {
     name: label,
     register: add,
     isRegistered,
-    hasEmbeddedKey: () => codexWarpSection(toml()).some((l) => l.includes(TOKEN_ENV)),
+    embeddedKey: () => codexWarpKey(toml()),
+    command: () => codexWarpCommand(toml()),
     // Edited in place: the rest of the warp table stays exactly as it was.
     removeEmbeddedKey: () => {
       const next = stripCodexToken(toml());
@@ -429,7 +528,8 @@ function chatGptClient(): McpClient {
       return true;
     },
     isRegistered: () => false,
-    hasEmbeddedKey: () => false,
+    embeddedKey: () => null,
+    command: () => null,
     removeEmbeddedKey: () => false,
     unregister: () => false,
   };
@@ -460,20 +560,29 @@ export function detectMcpClients(): McpClient[] {
 }
 
 /**
- * Rewrites every detected warp entry that embeds WARP_API_TOKEN into the
- * keyless form, without asking. Returns the names it rewrote and failed on.
+ * Rewrites, without asking, every warp entry whose WARP_API_TOKEN is one of
+ * `ownKeys` (this machine's saved key, old or new) into the keyless form.
+ * An entry holding a different key was set up that way on purpose, a narrower
+ * key say, and is left alone (Ringer/warp-mcp#16).
  */
-export function removeEmbeddedKeys(clients: McpClient[]): {
-  fixed: string[];
-  failed: string[];
-} {
+export function removeEmbeddedKeys(
+  clients: McpClient[],
+  ownKeys: (string | null | undefined)[]
+): { fixed: string[]; failed: string[]; kept: { name: string; key: string }[] } {
+  const own = new Set(ownKeys.filter((k): k is string => !!k));
   const fixed: string[] = [];
   const failed: string[] = [];
+  const kept: { name: string; key: string }[] = [];
   for (const c of clients) {
-    if (c.manual || !c.hasEmbeddedKey()) continue;
-    (c.removeEmbeddedKey() && !c.hasEmbeddedKey() ? fixed : failed).push(c.name);
+    const key = c.manual ? null : c.embeddedKey();
+    if (key === null) continue;
+    if (!own.has(key)) {
+      kept.push({ name: c.name, key });
+      continue;
+    }
+    (c.removeEmbeddedKey() && c.embeddedKey() === null ? fixed : failed).push(c.name);
   }
-  return { fixed, failed };
+  return { fixed, failed, kept };
 }
 
 export function printManualConfig(): void {

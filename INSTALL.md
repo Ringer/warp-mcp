@@ -17,11 +17,18 @@ This opens your browser on the WARP portal. After you sign in and approve, warp-
 
 1. receives a new API key for your account, named "warp-mcp on <this computer>";
 2. saves it to `~/.warp-mcp/config.json`, readable only by you;
-3. registers the server with every MCP client it detects. No client config holds a copy of the key, and any `warp` entry that held one is rewritten without it.
+3. registers the server with the MCP clients it finds: Claude Code and Codex when their command is installed; Claude Desktop, Cursor and GitHub Copilot (VS Code) when their config file already exists (a VS Code `settings.json` with comments is left untouched). For ChatGPT Desktop it prints the steps to add the server by hand. No client config holds a copy of the key: a `warp` entry that held this computer's key is rewritten without it, and one that holds a different key is left alone.
 
 Use `--no-browser` to print the link instead of opening it (open it in a browser on the same computer, since the sign-in returns to a local port), or `--key` to paste a key.
 
-`npm install -g warp-mcp` runs the interactive setup wizard, which you can re-run any time with `warp-mcp setup`. It keeps the saved key or signs you in the same way, then asks which clients to register.
+For faster starts, install globally and then sign in; clients are then registered with the global `warp-mcp` command instead of `npx -y warp-mcp`:
+
+```bash
+npm install -g warp-mcp
+warp-mcp login
+```
+
+The install itself doesn't sign in or register anything. `warp-mcp setup` is the interactive version: it keeps the saved key or signs you in the same way, then asks which clients to register.
 
 The per-client commands below take a key you already have. After `warp-mcp login`, leave out `WARP_API_TOKEN` and the server reads the saved key.
 
@@ -144,8 +151,9 @@ npx -y @modelcontextprotocol/inspector --cli npx -y warp-mcp --method tools/list
 
 - **"Authentication failed" on every tool** — key is missing, revoked, or lacks scopes. Run `warp_status`, then `warp-mcp login`.
 - **Tools don't appear in the client** — restart the client after registering; verify with the Inspector command above.
-- **`npx` is slow to start** — install globally (`npm i -g warp-mcp`); the setup wizard then registers the global binary instead of npx.
-- **Corporate proxy/no TTY** — the postinstall wizard only runs in interactive terminals; set `WARP_API_TOKEN` via env and add the manual JSON config.
+- **`npx` is slow to start** — install globally (`npm i -g warp-mcp`), then set the client's `warp` entry to command `warp-mcp` with no args (or remove the entry and run `warp-mcp login`, which registers the global command).
+- **A client fails to start warp with "spawn warp-mcp ENOENT"** — its entry names a bare `warp-mcp` that isn't installed (what `npx -y warp-mcp login` wrote in 1.5.0). Run `npx -y warp-mcp@latest login` again and it switches that entry to `npx -y warp-mcp`.
+- **No browser on this machine** — set `WARP_API_TOKEN` via env and add the manual JSON config, or use `warp-mcp login --key`.
 - **`warp-mcp login` waits and times out** — the browser must be on the same computer, because the sign-in returns to `127.0.0.1`. Over SSH, use `warp-mcp login --key`.
 - **"Your role can't create API keys"** — ask an Owner or Admin for API key access, or for a key to use with `warp-mcp login --key`.
 

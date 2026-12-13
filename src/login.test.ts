@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -14,13 +14,20 @@ import {
 } from "./login-flow.js";
 import { loginWithBrowser, loginWithPastedKey, logout, type LoginDeps } from "./login.js";
 import {
+  codexWarpCommand,
   codexWarpEnv,
+  codexWarpKey,
   codexWarpSection,
+  getServerCommand,
+  hasStrandedCommand,
+  isTransientPath,
   jsonFileClient,
   keyless,
   removeEmbeddedKeys,
   stripCodexToken,
+  type CommandEnv,
 } from "./clients.js";
+import { registerEverywhere } from "./setup.js";
 
 const BASE = "https://api.test";
 const KEY_ID = "0b7e7a52-2a6b-4c1e-9f57-3d2f8f0c1a11";
@@ -59,6 +66,15 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
   vi.unstubAllEnvs();
 });
+
+let clientFiles = 0;
+/** A client config file in the test's directory. */
+function file(content: unknown) {
+  const p = join(dir, `client-${++clientFiles}.json`);
+  writeFileSync(p, typeof content === "string" ? content : JSON.stringify(content));
+  return p;
+}
+const read = (p: string) => JSON.parse(readFileSync(p, "utf-8"));
 
 function saveConfig(c: unknown) {
   const d = join(dir, ".warp-mcp");
@@ -295,6 +311,7 @@ function fake(
     exchange?: () => Response;
     revoke?: () => Response;
     valid?: boolean;
+    validation?: () => Response | Promise<Response>;
     timeoutMs?: number;
   } = {}
 ): Fake {
@@ -313,7 +330,7 @@ function fake(
     if (url.endsWith("/oauth/api-key/revoke"))
       return (opts.revoke ?? (() => json(200, { revoked: true })))();
     if (url.endsWith("/v1/network/ingress-ips"))
-      return json(opts.valid === false ? 401 : 200, {});
+      return opts.validation ? opts.validation() : json(opts.valid === false ? 401 : 200, {});
     throw new Error("unexpected " + url);
   }) as typeof fetch;
   const deps: LoginDeps = {
@@ -479,6 +496,28 @@ describe("warp-mcp login --key", () => {
     const t = fake({ valid: false });
     expect(await loginWithPastedKey("rk_bad", t.deps)).toBeNull();
     expect(readConfig()).toEqual({ apiToken: "rk_old" });
+    expect(t.lines.join("\n")).toContain("WARP rejected that key");
+  });
+  it("accepts a key whose scopes don't cover the test call (#16)", async () => {
+    const t = fake({
+      validation: () => json(403, { success: false, error: { code: "FORBIDDEN", message: "Missing required scope: trunks:read" } }),
+    });
+    expect(await loginWithPastedKey("rk_sms_only", t.deps)).toEqual({ token: "rk_sms_only" });
+    expect(readConfig()).toEqual({ apiToken: "rk_sms_only" });
+    expect(t.lines.join("\n")).toContain("scopes are narrow");
+  });
+  it("refuses a key whose allowed IPs shut out this computer", async () => {
+    const t = fake({
+      validation: () => json(403, { success: false, error: { code: "IP_NOT_ALLOWED", message: "Request IP not in allowed_ips" } }),
+    });
+    expect(await loginWithPastedKey("rk_pinned", t.deps)).toBeNull();
+    expect(existsSync(configFile)).toBe(false);
+    expect(t.lines.join("\n")).toContain("IP addresses it allows");
+  });
+  it("refuses, saying so, when WARP can't be reached", async () => {
+    const t = fake({ validation: () => json(503, {}) });
+    expect(await loginWithPastedKey("rk_maybe", t.deps)).toBeNull();
+    expect(t.lines.join("\n")).toContain("Couldn't reach WARP");
   });
 });
 
@@ -517,13 +556,6 @@ describe("warp-mcp logout", () => {
 // ── Client configs: one copy of the key per machine ─────────────────────
 
 describe("client entries are keyless", () => {
-  function file(content: unknown) {
-    const p = join(dir, "client.json");
-    writeFileSync(p, typeof content === "string" ? content : JSON.stringify(content));
-    return p;
-  }
-  const read = (p: string) => JSON.parse(readFileSync(p, "utf-8"));
-
   it("registers without the key and keeps other servers and env vars", () => {
     const p = file({
       mcpServers: {
@@ -577,10 +609,25 @@ describe("client entries are keyless", () => {
   it("removes an embedded key in place, without a prompt", () => {
     const p = file({ mcpServers: { warp: { command: "custom", args: ["--x"], env: { WARP_API_TOKEN: "rk_secret" } } } });
     const c = jsonFileClient("Claude Desktop", p, "mcpServers");
-    expect(c.hasEmbeddedKey()).toBe(true);
-    expect(removeEmbeddedKeys([c])).toEqual({ fixed: ["Claude Desktop"], failed: [] });
+    expect(c.embeddedKey()).toBe("rk_secret");
+    expect(removeEmbeddedKeys([c], [null, "rk_secret"])).toEqual({ fixed: ["Claude Desktop"], failed: [], kept: [] });
     expect(read(p).mcpServers.warp).toEqual({ command: "custom", args: ["--x"] });
-    expect(c.hasEmbeddedKey()).toBe(false);
+    expect(c.embeddedKey()).toBeNull();
+  });
+
+  it("leaves an entry holding a different key alone (#16)", () => {
+    const entry = { command: "npx", args: ["-y", "warp-mcp"], env: { WARP_API_TOKEN: "rk_narrow" } };
+    const p = file({ mcpServers: { warp: entry } });
+    const c = jsonFileClient("Cursor", p, "mcpServers");
+    expect(removeEmbeddedKeys([c], ["rk_old", "rk_new"])).toEqual({
+      fixed: [],
+      failed: [],
+      kept: [{ name: "Cursor", key: "rk_narrow" }],
+    });
+    expect(read(p).mcpServers.warp).toEqual(entry);
+    // With no saved key to match, nothing is taken.
+    expect(removeEmbeddedKeys([c], [null, undefined]).kept).toHaveLength(1);
+    expect(read(p).mcpServers.warp).toEqual(entry);
   });
 
   it("unregisters only the warp entry", () => {
@@ -612,5 +659,115 @@ describe("client entries are keyless", () => {
     ].join("\n");
     expect(codexWarpSection(toml)).toEqual(['command = "warp-mcp"', 'WARP_API_TOKEN = "rk_secret"']);
     expect(codexWarpSection("[mcp_servers.other.env]\nWARP_API_TOKEN = 1\n")).toEqual([]);
+  });
+});
+
+describe("the command clients start the server with (#16)", () => {
+  const env = (over: Partial<CommandEnv> & { files?: string[] }): CommandEnv => ({
+    selfPath: "/usr/local/lib/node_modules/warp-mcp/dist/clients.js",
+    pathEnv: "/usr/local/bin:/usr/bin",
+    platform: "darwin",
+    npmCommand: undefined,
+    isFile: (p) => (over.files ?? ["/usr/local/bin/warp-mcp"]).includes(p),
+    ...over,
+  });
+  const NPX = { command: "npx", args: ["-y", "warp-mcp"] };
+
+  it("is the bare command for a global install", () => {
+    expect(getServerCommand(env({}))).toEqual({ command: "warp-mcp", args: [] });
+  });
+  it("is npx under npx, even though npx put warp-mcp on PATH", () => {
+    const cache = "/Users/u/.npm/_npx/0123abcd/node_modules";
+    const under = env({
+      selfPath: `${cache}/warp-mcp/dist/clients.js`,
+      pathEnv: `${cache}/.bin:/usr/bin`,
+      files: [`${cache}/.bin/warp-mcp`],
+    });
+    expect(getServerCommand(under)).toEqual(NPX);
+    // A stale global copy beside the npx run isn't used either.
+    expect(getServerCommand({ ...under, isFile: () => true })).toEqual(NPX);
+    expect(getServerCommand(env({ npmCommand: "exec" }))).toEqual(NPX);
+  });
+  it("skips npx caches and project bins on PATH", () => {
+    expect(isTransientPath("C:\\Users\\u\\AppData\\Local\\npm-cache\\_npx\\ab\\node_modules\\.bin")).toBe(true);
+    expect(isTransientPath("/repo/node_modules/.bin")).toBe(true);
+    expect(isTransientPath("/usr/local/bin")).toBe(false);
+    const local = env({
+      selfPath: "/repo/node_modules/warp-mcp/dist/clients.js",
+      pathEnv: "/repo/node_modules/.bin:/usr/bin",
+      files: ["/repo/node_modules/.bin/warp-mcp"],
+    });
+    expect(getServerCommand(local)).toEqual(NPX);
+  });
+  it("is npx when no global install exists", () => {
+    expect(getServerCommand(env({ files: [] }))).toEqual(NPX);
+  });
+  it("finds a global install on Windows", () => {
+    const win = env({
+      selfPath: "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\warp-mcp\\dist\\clients.js",
+      pathEnv: "C:\\Windows;C:\\Users\\u\\AppData\\Roaming\\npm\\",
+      platform: "win32",
+      files: ["C:\\Users\\u\\AppData\\Roaming\\npm\\warp-mcp.cmd"],
+    });
+    expect(getServerCommand(win)).toEqual({ command: "warp-mcp", args: [] });
+  });
+  it("flags an entry naming a bare warp-mcp this computer doesn't have", () => {
+    const p = file({ mcpServers: { warp: { command: "warp-mcp", args: [] } } });
+    const c = jsonFileClient("Cursor", p, "mcpServers");
+    expect(hasStrandedCommand(c, env({ files: [] }))).toBe(true);
+    expect(hasStrandedCommand(c, env({}))).toBe(false);
+  });
+});
+
+describe("registering after a sign-in (#16)", () => {
+  let logs: string[];
+  beforeEach(() => {
+    logs = [];
+    vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => void logs.push(a.join(" ")));
+    // No global warp-mcp anywhere, and not run by npm: clients get npx.
+    vi.stubEnv("PATH", mkdtempSync(join(tmpdir(), "nopath-")));
+    vi.stubEnv("npm_command", "");
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it("repairs a bare warp-mcp entry left by 1.5.0 under npx, keeping its other settings", () => {
+    const p = file({ mcpServers: { warp: { command: "warp-mcp", args: [], env: { WARP_API_BASE_URL: "https://staging" } } } });
+    registerEverywhere([jsonFileClient("Cursor", p, "mcpServers")], [null, "rk_new"]);
+    const entry = read(p).mcpServers.warp;
+    expect(entry.command).toBe("npx");
+    expect(entry.args).toEqual(["-y", "warp-mcp"]);
+    expect(entry.env).toEqual({ WARP_API_BASE_URL: "https://staging" });
+  });
+  it("leaves a working keyless entry, such as a pinned version, alone", () => {
+    const pinned = { command: "npx", args: ["-y", "warp-mcp@1.4.0"] };
+    const p = file({ mcpServers: { warp: pinned } });
+    registerEverywhere([jsonFileClient("Cursor", p, "mcpServers")], [null, "rk_new"]);
+    expect(read(p).mcpServers.warp).toEqual(pinned);
+  });
+  it("strips this machine's old key but keeps another key, saying so", () => {
+    const mine = file({ mcpServers: { warp: { command: "npx", args: ["-y", "warp-mcp"], env: { WARP_API_TOKEN: "rk_old" } } } });
+    const theirs = { command: "npx", args: ["-y", "warp-mcp"], env: { WARP_API_TOKEN: "rk_narrow_key_99" } };
+    const other = file({ mcpServers: { warp: theirs } });
+    registerEverywhere(
+      [jsonFileClient("Claude Desktop", mine, "mcpServers"), jsonFileClient("Cursor", other, "mcpServers")],
+      ["rk_old", "rk_new"]
+    );
+    expect(read(mine).mcpServers.warp).toEqual({ command: "npx", args: ["-y", "warp-mcp"] });
+    expect(read(other).mcpServers.warp).toEqual(theirs);
+    expect(logs.join("\n")).toContain("Cursor keeps its own WARP key");
+  });
+});
+
+describe("Codex entries (#16)", () => {
+  it("reads the key and command of [mcp_servers.warp]", () => {
+    const toml = '[mcp_servers.warp]\ncommand = "warp-mcp"\nargs = []\n\n[mcp_servers.warp.env]\nWARP_API_TOKEN = "rk_x"\n';
+    expect(codexWarpKey(toml)).toBe("rk_x");
+    expect(codexWarpCommand(toml)).toBe("warp-mcp");
+    expect(codexWarpKey('[mcp_servers.warp]\ncommand = "npx"\n')).toBeNull();
+    expect(codexWarpKey('[mcp_servers.warp]\nenv = { WARP_API_TOKEN = "k" }\n')).toBe("");
+    expect(codexWarpCommand('[mcp_servers.other]\ncommand = "x"\n')).toBeNull();
   });
 });
