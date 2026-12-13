@@ -2,7 +2,8 @@ import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import {
   detectMcpClients,
-  hasStrandedCommand,
+  needsRepair,
+  staleGlobalCopy,
   printManualConfig,
   removeEmbeddedKeys,
   type McpClient,
@@ -26,9 +27,23 @@ async function ask(question: string): Promise<string> {
   }
 }
 
+/**
+ * Under npx, says so when a global copy of another version exists: a bare
+ * `npx warp-mcp` runs that copy instead of this one (Ringer/warp-mcp#18).
+ */
+function warnStaleGlobalCopy(): void {
+  const stale = staleGlobalCopy();
+  if (!stale) return;
+  const which = stale.version ? `warp-mcp ${stale.version}` : "Another warp-mcp";
+  console.log(`  ⚠ ${which} is installed globally (${stale.path}).`);
+  console.log("    A bare `npx warp-mcp` runs that copy, not this one, and so do clients set up to run `warp-mcp`.");
+  console.log("    Update it with `npm install -g warp-mcp@latest`, or remove it with `npm uninstall -g warp-mcp`.\n");
+}
+
 /** `warp-mcp setup`: keep the saved key or sign in, then pick clients. */
 export async function runSetup(): Promise<void> {
   console.log("\n  WARP MCP — Setup\n");
+  warnStaleGlobalCopy();
 
   const existing = savedToken(readSavedConfig());
   let signedIn = false;
@@ -70,6 +85,7 @@ export async function runLogin(argv: string[]): Promise<void> {
   }
 
   console.log("\n  WARP MCP — Sign in\n");
+  warnStaleGlobalCopy();
   const previous = currentKey();
   const result = flags.has("--key")
     ? await loginWithPastedKey(await ask("  Enter your API key: "))
@@ -157,7 +173,7 @@ export function registerEverywhere(clients: McpClient[], ownKeys: OwnKeys): void
     if (hasOwnKey(c, ownKeys)) continue;
     // A keyless entry is already right, unless it names a bare `warp-mcp`
     // this machine doesn't have (written by 1.5.0 run through npx).
-    if (c.isRegistered() && c.embeddedKey() === null && !hasStrandedCommand(c)) {
+    if (c.isRegistered() && c.embeddedKey() === null && !needsRepair(c)) {
       done.push(c.name);
       continue;
     }

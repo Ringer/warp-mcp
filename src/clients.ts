@@ -3,12 +3,13 @@
 // replaces the key, or a logout, never leaves a dead or stray copy behind in
 // a client's config (Ringer/warp-mcp#14).
 
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync, execSync } from "node:child_process";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONFIG_FILE } from "./config.js";
 import { ICON_DARK_DATA_URI } from "./icons.js";
+import { VERSION } from "./version.js";
 
 const SERVER_KEY = "warp";
 const TOKEN_ENV = "WARP_API_TOKEN";
@@ -28,6 +29,8 @@ export interface McpClient {
   embeddedKey(): string | null;
   /** The warp entry's command, or null without an entry. */
   command(): string | null;
+  /** The warp entry's args, or null without an entry or a readable list. */
+  args(): string[] | null;
   /** Rewrites the warp entry without its WARP_API_TOKEN, keeping the rest. */
   removeEmbeddedKey(): boolean;
   /** Removes the warp entry. */
@@ -47,7 +50,11 @@ export interface CommandEnv {
   platform: NodeJS.Platform;
   /** npm_command: "exec" while npx or `npm exec` runs us. */
   npmCommand?: string;
+  /** The version of this running copy. */
+  ownVersion: string;
   isFile(path: string): boolean;
+  /** The version of the warp-mcp package a bin on PATH belongs to, if it can tell. */
+  versionAt(binPath: string): string | null;
 }
 
 function currentCommandEnv(): CommandEnv {
@@ -56,6 +63,7 @@ function currentCommandEnv(): CommandEnv {
     pathEnv: process.env.PATH ?? process.env.Path ?? "",
     platform: process.platform,
     npmCommand: process.env.npm_command,
+    ownVersion: VERSION,
     isFile: (p) => {
       try {
         return statSync(p).isFile();
@@ -63,7 +71,32 @@ function currentCommandEnv(): CommandEnv {
         return false;
       }
     },
+    versionAt: packageVersionAt,
   };
+}
+
+/**
+ * The version in the package.json of the warp-mcp a bin belongs to: the bin
+ * is a symlink into the package (npm on macOS and Linux), or a shim beside
+ * node_modules (npm on Windows).
+ */
+function packageVersionAt(binPath: string): string | null {
+  const candidates: string[] = [join(dirname(binPath), "node_modules", "warp-mcp", "package.json")];
+  try {
+    let dir = dirname(realpathSync(binPath));
+    for (let i = 0; i < 4; i++, dir = dirname(dir)) candidates.unshift(join(dir, "package.json"));
+  } catch {
+    // not resolvable: only the Windows layout is left to try
+  }
+  for (const c of candidates) {
+    try {
+      const pkg = JSON.parse(readFileSync(c, "utf-8"));
+      if (pkg?.name === "warp-mcp" && typeof pkg.version === "string") return pkg.version;
+    } catch {
+      // try the next
+    }
+  }
+  return null;
 }
 
 /**
@@ -78,37 +111,71 @@ export function isTransientPath(path: string): boolean {
   );
 }
 
+/** Registered under npx. A tag, not the bare name: npx runs any global copy
+ * for a bare name, whatever its version, but checks a tag against the
+ * registry (Ringer/warp-mcp#18). */
+const NPX_COMMAND = { command: "npx", args: ["-y", "warp-mcp@latest"] };
+
+function runningUnderNpx(env: CommandEnv): boolean {
+  return env.npmCommand === "exec" || isTransientPath(env.selfPath);
+}
+
+/** The global `warp-mcp` on PATH, outside npx caches and project bins. */
+export function findGlobalCopy(
+  env: CommandEnv = currentCommandEnv()
+): { path: string; version: string | null } | null {
+  const win = env.platform === "win32";
+  const names = win ? ["warp-mcp.cmd", "warp-mcp.exe", "warp-mcp"] : ["warp-mcp"];
+  for (const dir of env.pathEnv.split(win ? ";" : ":")) {
+    if (!dir || isTransientPath(dir)) continue;
+    for (const n of names) {
+      const path = dir.replace(/[\\/]+$/, "") + (win ? "\\" : "/") + n;
+      if (env.isFile(path)) return { path, version: env.versionAt(path) };
+    }
+  }
+  return null;
+}
+
+/**
+ * Under npx, a global copy of another version: a bare `npx warp-mcp` runs it
+ * in place of this one. Null when there is none, or this run is not npx.
+ */
+export function staleGlobalCopy(
+  env: CommandEnv = currentCommandEnv()
+): { path: string; version: string | null } | null {
+  if (!runningUnderNpx(env)) return null;
+  const global = findGlobalCopy(env);
+  return global && global.version !== env.ownVersion ? global : null;
+}
+
 /**
  * The command clients should start the server with. The bare `warp-mcp` only
  * when this run is that global install: under npx, npx puts its cache on PATH,
- * so a bare command would resolve now and be gone once npx exits; and a stale
- * global copy found beside an npx run would silently run an old version
- * (Ringer/warp-mcp#16).
+ * so a bare command would resolve now and be gone once npx exits
+ * (Ringer/warp-mcp#16). Otherwise `npx -y warp-mcp@latest`.
  */
 export function getServerCommand(
   env: CommandEnv = currentCommandEnv()
 ): { command: string; args: string[] } {
-  const npx = { command: "npx", args: ["-y", "warp-mcp"] };
-  if (env.npmCommand === "exec" || isTransientPath(env.selfPath)) return npx;
-  const delimiter = env.platform === "win32" ? ";" : ":";
-  const names =
-    env.platform === "win32" ? ["warp-mcp.cmd", "warp-mcp.exe", "warp-mcp"] : ["warp-mcp"];
-  for (const dir of env.pathEnv.split(delimiter)) {
-    if (!dir || isTransientPath(dir)) continue;
-    const sep = env.platform === "win32" ? "\\" : "/";
-    if (names.some((n) => env.isFile(dir.replace(/[\\/]+$/, "") + sep + n))) {
-      return { command: "warp-mcp", args: [] };
-    }
-  }
-  return npx;
+  if (runningUnderNpx(env) || !findGlobalCopy(env)) return { ...NPX_COMMAND, args: [...NPX_COMMAND.args] };
+  return { command: "warp-mcp", args: [] };
 }
 
 /**
- * True when an entry runs the bare `warp-mcp` but this machine has no global
- * install for it to find: what 1.5.0 wrote when run through npx.
+ * True when a keyless entry we would have written no longer starts this
+ * server: a bare `warp-mcp` with no global install behind it (1.5.0 under
+ * npx, #16), or a bare-name `npx -y warp-mcp` that a global copy of another
+ * version answers (1.5.1, #18). Pinned or hand-made entries are never flagged.
  */
-export function hasStrandedCommand(client: McpClient, env?: CommandEnv): boolean {
-  return client.command() === "warp-mcp" && getServerCommand(env).command !== "warp-mcp";
+export function needsRepair(client: McpClient, env: CommandEnv = currentCommandEnv()): boolean {
+  const command = client.command();
+  if (command === "warp-mcp") return getServerCommand(env).command !== "warp-mcp";
+  const args = client.args();
+  if (command !== "npx" || !args || args.length !== 2 || args[0] !== "-y" || args[1] !== "warp-mcp") {
+    return false;
+  }
+  const global = findGlobalCopy(env);
+  return !!global && global.version !== env.ownVersion;
 }
 
 function commandExists(cmd: string): boolean {
@@ -177,6 +244,12 @@ function entryCommand(entry: Json | null): string | null {
   return typeof entry.command === "string" ? entry.command : "";
 }
 
+function entryArgs(entry: Json | null): string[] | null {
+  const args = entry?.args;
+  if (args === undefined && entry) return [];
+  return Array.isArray(args) && args.every((a) => typeof a === "string") ? (args as string[]) : null;
+}
+
 /** A client whose servers live in a JSON object at `serversKey`. */
 export function jsonFileClient(
   name: string,
@@ -211,6 +284,7 @@ export function jsonFileClient(
     isRegistered: () => entry() !== null,
     embeddedKey: () => entryKey(entry()),
     command: () => entryCommand(entry()),
+    args: () => entryArgs(entry()),
     removeEmbeddedKey() {
       const data = readJsonFile(path);
       const e = data ? asObject(asObject(data[serversKey])?.[SERVER_KEY]) : null;
@@ -291,6 +365,7 @@ function claudeCodeClient(): McpClient {
     isRegistered: () => entry() !== null,
     embeddedKey: () => entryKey(entry()),
     command: () => entryCommand(entry()),
+    args: () => entryArgs(entry()),
     removeEmbeddedKey: () => {
       const e = entry();
       return e ? replace(keyless(e)) : false;
@@ -379,6 +454,28 @@ export function codexWarpKey(toml: string): string | null {
   return codexTable(toml, `mcp_servers.${SERVER_KEY}.env`)[TOKEN_ENV] ?? "";
 }
 
+/** The args of [mcp_servers.warp]: a one-line array of strings, else null. */
+export function codexWarpArgs(toml: string): string[] | null {
+  let inWarp = false;
+  for (const line of toml.split(/\r?\n/)) {
+    const header = line.match(/^\s*\[\s*([^\]]+?)\s*\]/);
+    if (header) {
+      inWarp = header[1].replace(/"/g, "") === `mcp_servers.${SERVER_KEY}`;
+      continue;
+    }
+    const m = inWarp && line.match(/^\s*args\s*=\s*(\[.*\])\s*$/);
+    if (m) {
+      try {
+        const parsed: unknown = JSON.parse(m[1]);
+        return Array.isArray(parsed) && parsed.every((a) => typeof a === "string") ? parsed : null;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return codexWarpCommand(toml) !== null ? [] : null;
+}
+
 /** The command of [mcp_servers.warp], or null without the table. */
 export function codexWarpCommand(toml: string): string | null {
   const lines = toml.split(/\r?\n/);
@@ -455,6 +552,7 @@ function codexClient(bin: string, label: string): McpClient {
     isRegistered,
     embeddedKey: () => codexWarpKey(toml()),
     command: () => codexWarpCommand(toml()),
+    args: () => codexWarpArgs(toml()),
     // Edited in place: the rest of the warp table stays exactly as it was.
     removeEmbeddedKey: () => {
       const next = stripCodexToken(toml());
@@ -530,6 +628,7 @@ function chatGptClient(): McpClient {
     isRegistered: () => false,
     embeddedKey: () => null,
     command: () => null,
+    args: () => null,
     removeEmbeddedKey: () => false,
     unregister: () => false,
   };

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.2
+
+Fixes #18, found by WARP's review of the 1.5.1 docs.
+
+### Fixes
+
+- **Clients are registered with `npx -y warp-mcp@latest`, not `npx -y warp-mcp`.** For a bare package name, npx runs any globally installed copy, whatever its version (libnpmexec checks the global bin before the registry). So on a computer with an old global copy, 1.5.1's `npx -y warp-mcp` entries started that copy, for example 1.0.2. A tag is checked against the registry, so `@latest` always starts the current release.
+  - `login` re-registers an existing `npx -y warp-mcp` entry when a global copy of another version would answer it. A pinned entry such as `npx -y warp-mcp@1.4.0`, or any other hand-made entry, is left alone.
+  - A global install still registers the bare `warp-mcp`, as before.
+- **`login` and `setup` warn about an older global copy.** Run through npx, they name the global copy and its version, say that a bare `npx warp-mcp` (and any client running `warp-mcp`) uses it, and give the commands to update or remove it.
+- **Every instruction now says `npx -y warp-mcp@latest`.** That covers the README, INSTALL (including the Cursor install link), the "no API key" hints in tool errors and `warp_status`, and the knowledge text. A bare `npx -y warp-mcp login` on a computer with a pre-1.5.0 global copy runs that copy, which has no `login` and waits silently.
+
 ## 1.5.1
 
 Fixes from WARP's review of the 1.5.0 docs (#16).

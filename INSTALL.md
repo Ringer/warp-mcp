@@ -10,7 +10,7 @@ MCP server for the Ringer WARP platform. Works with any MCP-capable client over 
 ## Quick start (recommended)
 
 ```bash
-npx -y warp-mcp login
+npx -y warp-mcp@latest login
 ```
 
 This opens your browser on the WARP portal. After you sign in and approve, warp-mcp:
@@ -21,7 +21,7 @@ This opens your browser on the WARP portal. After you sign in and approve, warp-
 
 Use `--no-browser` to print the link instead of opening it (open it in a browser on the same computer, since the sign-in returns to a local port), or `--key` to paste a key.
 
-For faster starts, install globally and then sign in; clients are then registered with the global `warp-mcp` command instead of `npx -y warp-mcp`:
+For faster starts, install globally and then sign in; clients are then registered with the global `warp-mcp` command instead of `npx -y warp-mcp@latest`:
 
 ```bash
 npm install -g warp-mcp
@@ -37,7 +37,7 @@ The per-client commands below take a key you already have. After `warp-mcp login
 ### Claude Code
 
 ```bash
-claude mcp add -s user warp -e WARP_API_TOKEN=rk_your_key -- npx -y warp-mcp
+claude mcp add -s user warp -e WARP_API_TOKEN=rk_your_key -- npx -y warp-mcp@latest
 ```
 
 Or install as a Claude Code plugin (ships `.claude-plugin/plugin.json`; prompts for your key securely on install).
@@ -55,7 +55,7 @@ Edit the config file:
   "mcpServers": {
     "warp": {
       "command": "npx",
-      "args": ["-y", "warp-mcp"],
+      "args": ["-y", "warp-mcp@latest"],
       "env": { "WARP_API_TOKEN": "rk_your_key" }
     }
   }
@@ -71,7 +71,7 @@ Or edit `~/.cursor/mcp.json` with the same JSON block as Claude Desktop.
 ### Codex (CLI and Desktop)
 
 ```bash
-codex mcp add warp --env WARP_API_TOKEN=rk_your_key -- npx -y warp-mcp
+codex mcp add warp --env WARP_API_TOKEN=rk_your_key -- npx -y warp-mcp@latest
 ```
 
 Codex Desktop shares `~/.codex/config.toml` with the CLI, so this covers both. The setup wizard also detects the Desktop app bundle directly if the CLI isn't on your PATH.
@@ -85,7 +85,7 @@ Add to VS Code `settings.json`:
   "github.copilot.chat.mcp.servers": {
     "warp": {
       "command": "npx",
-      "args": ["-y", "warp-mcp"],
+      "args": ["-y", "warp-mcp@latest"],
       "env": { "WARP_API_TOKEN": "rk_your_key" }
     }
   }
@@ -144,7 +144,7 @@ claude mcp add --transport http warp https://mcp.warp.ringer.tel/ \
 Ask your agent to run the `warp_status` tool — it reports the server version, whether a key is configured, and whether the API accepts it. From a terminal:
 
 ```bash
-npx -y @modelcontextprotocol/inspector --cli npx -y warp-mcp --method tools/list
+npx -y @modelcontextprotocol/inspector --cli npx -y warp-mcp@latest --method tools/list
 ```
 
 ## Troubleshooting
@@ -152,8 +152,8 @@ npx -y @modelcontextprotocol/inspector --cli npx -y warp-mcp --method tools/list
 - **"Authentication failed" on every tool** — key is missing, revoked, or lacks scopes. Run `warp_status`, then `warp-mcp login`.
 - **Tools don't appear in the client** — restart the client after registering; verify with the Inspector command above.
 - **`npx` is slow to start** — install globally (`npm i -g warp-mcp`), then set the client's `warp` entry to command `warp-mcp` with no args (or remove the entry and run `warp-mcp login`, which registers the global command).
-- **A client fails to start warp with "spawn warp-mcp ENOENT"** — its entry names a bare `warp-mcp` that isn't installed (what `npx -y warp-mcp login` wrote in 1.5.0). Run `npx -y warp-mcp@latest login` again and it switches that entry to `npx -y warp-mcp`.
-- **`npx -y warp-mcp login` prints nothing and hangs, or clients run an old server** — an older global copy is installed (`npm ls -g warp-mcp`), and npx runs a global copy of a bare package name whatever its version. Versions before 1.5.0 have no `login`. Run `npm install -g warp-mcp@latest` (or `npm uninstall -g warp-mcp`), then `warp-mcp login` again (#18).
+- **A client fails to start warp with "spawn warp-mcp ENOENT"** — its entry names a bare `warp-mcp` that isn't installed (what `npx -y warp-mcp login` wrote in 1.5.0). Run `npx -y warp-mcp@latest login` again and it switches that entry to `npx -y warp-mcp@latest`.
+- **`npx warp-mcp login` prints nothing and hangs, or clients run an old server** — an older global copy is installed (`npm ls -g warp-mcp`), and npx runs a global copy of a bare package name whatever its version; versions before 1.5.0 have no `login`. Use `npx -y warp-mcp@latest login`: from 1.5.2 it warns about the old copy and re-registers any client whose `npx -y warp-mcp` entry the old copy would answer. Update the copy with `npm install -g warp-mcp@latest`, or remove it with `npm uninstall -g warp-mcp` (#18).
 - **No browser on this machine** — set `WARP_API_TOKEN` via env and add the manual JSON config, or use `warp-mcp login --key`.
 - **`warp-mcp login` waits and times out** — the browser must be on the same computer, because the sign-in returns to `127.0.0.1`. Over SSH, use `warp-mcp login --key`.
 - **"Your role can't create API keys"** — ask an Owner or Admin for API key access, or for a key to use with `warp-mcp login --key`.

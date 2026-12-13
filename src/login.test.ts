@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -14,12 +14,15 @@ import {
 } from "./login-flow.js";
 import { loginWithBrowser, loginWithPastedKey, logout, type LoginDeps } from "./login.js";
 import {
+  codexWarpArgs,
   codexWarpCommand,
   codexWarpEnv,
   codexWarpKey,
   codexWarpSection,
   getServerCommand,
-  hasStrandedCommand,
+  findGlobalCopy,
+  needsRepair,
+  staleGlobalCopy,
   isTransientPath,
   jsonFileClient,
   keyless,
@@ -668,10 +671,12 @@ describe("the command clients start the server with (#16)", () => {
     pathEnv: "/usr/local/bin:/usr/bin",
     platform: "darwin",
     npmCommand: undefined,
+    ownVersion: "1.5.2",
     isFile: (p) => (over.files ?? ["/usr/local/bin/warp-mcp"]).includes(p),
+    versionAt: () => "1.5.2",
     ...over,
   });
-  const NPX = { command: "npx", args: ["-y", "warp-mcp"] };
+  const NPX = { command: "npx", args: ["-y", "warp-mcp@latest"] };
 
   it("is the bare command for a global install", () => {
     expect(getServerCommand(env({}))).toEqual({ command: "warp-mcp", args: [] });
@@ -711,11 +716,33 @@ describe("the command clients start the server with (#16)", () => {
     });
     expect(getServerCommand(win)).toEqual({ command: "warp-mcp", args: [] });
   });
+  it("finds a global copy and its version (#18)", () => {
+    expect(findGlobalCopy(env({ versionAt: () => "1.0.2" }))).toEqual({ path: "/usr/local/bin/warp-mcp", version: "1.0.2" });
+    expect(findGlobalCopy(env({ files: [] }))).toBeNull();
+  });
+  it("names an older global copy that a bare npx would run instead (#18)", () => {
+    const cache = "/Users/u/.npm/_npx/0123abcd/node_modules";
+    const under = { selfPath: `${cache}/warp-mcp/dist/clients.js`, pathEnv: `${cache}/.bin:/usr/local/bin` };
+    expect(staleGlobalCopy(env({ ...under, versionAt: () => "1.0.2" }))).toEqual({ path: "/usr/local/bin/warp-mcp", version: "1.0.2" });
+    expect(staleGlobalCopy(env({ ...under }))).toBeNull(); // same version
+    expect(staleGlobalCopy(env({ ...under, files: [] }))).toBeNull(); // none
+    expect(staleGlobalCopy(env({ versionAt: () => "1.0.2" }))).toBeNull(); // this run is the global copy
+  });
+  it("flags a bare npx entry only when a different global copy would answer it (#18)", () => {
+    const p = file({ mcpServers: { warp: { command: "npx", args: ["-y", "warp-mcp"] } } });
+    const c = jsonFileClient("Cursor", p, "mcpServers");
+    expect(needsRepair(c, env({ versionAt: () => "1.0.2" }))).toBe(true);
+    expect(needsRepair(c, env({}))).toBe(false);
+    expect(needsRepair(c, env({ files: [] }))).toBe(false);
+    const pinned = jsonFileClient("Cursor", file({ mcpServers: { warp: { command: "npx", args: ["-y", "warp-mcp@1.4.0"] } } }), "mcpServers");
+    expect(needsRepair(pinned, env({ versionAt: () => "1.0.2" }))).toBe(false);
+  });
+
   it("flags an entry naming a bare warp-mcp this computer doesn't have", () => {
     const p = file({ mcpServers: { warp: { command: "warp-mcp", args: [] } } });
     const c = jsonFileClient("Cursor", p, "mcpServers");
-    expect(hasStrandedCommand(c, env({ files: [] }))).toBe(true);
-    expect(hasStrandedCommand(c, env({}))).toBe(false);
+    expect(needsRepair(c, env({ files: [] }))).toBe(true);
+    expect(needsRepair(c, env({}))).toBe(false);
   });
 });
 
@@ -738,8 +765,25 @@ describe("registering after a sign-in (#16)", () => {
     registerEverywhere([jsonFileClient("Cursor", p, "mcpServers")], [null, "rk_new"]);
     const entry = read(p).mcpServers.warp;
     expect(entry.command).toBe("npx");
-    expect(entry.args).toEqual(["-y", "warp-mcp"]);
+    expect(entry.args).toEqual(["-y", "warp-mcp@latest"]);
     expect(entry.env).toEqual({ WARP_API_BASE_URL: "https://staging" });
+  });
+  it("repairs a bare npx entry that an older global copy would answer (#18)", () => {
+    // A global prefix holding warp-mcp 1.0.2, laid out as npm does.
+    const prefix = mkdtempSync(join(tmpdir(), "gprefix-"));
+    const pkg = join(prefix, "lib", "node_modules", "warp-mcp");
+    mkdirSync(join(pkg, "dist"), { recursive: true });
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "warp-mcp", version: "1.0.2" }));
+    writeFileSync(join(pkg, "dist", "index.js"), "");
+    mkdirSync(join(prefix, "bin"));
+    symlinkSync(join(pkg, "dist", "index.js"), join(prefix, "bin", "warp-mcp"));
+    vi.stubEnv("PATH", join(prefix, "bin"));
+    vi.stubEnv("npm_command", "exec"); // run through npx
+
+    const p = file({ mcpServers: { warp: { command: "npx", args: ["-y", "warp-mcp"] } } });
+    registerEverywhere([jsonFileClient("Cursor", p, "mcpServers")], [null, "rk_new"]);
+    expect(read(p).mcpServers.warp.args).toEqual(["-y", "warp-mcp@latest"]);
+    rmSync(prefix, { recursive: true, force: true });
   });
   it("leaves a working keyless entry, such as a pinned version, alone", () => {
     const pinned = { command: "npx", args: ["-y", "warp-mcp@1.4.0"] };
@@ -769,5 +813,8 @@ describe("Codex entries (#16)", () => {
     expect(codexWarpKey('[mcp_servers.warp]\ncommand = "npx"\n')).toBeNull();
     expect(codexWarpKey('[mcp_servers.warp]\nenv = { WARP_API_TOKEN = "k" }\n')).toBe("");
     expect(codexWarpCommand('[mcp_servers.other]\ncommand = "x"\n')).toBeNull();
+    expect(codexWarpArgs('[mcp_servers.warp]\ncommand = "npx"\nargs = ["-y", "warp-mcp"]\n')).toEqual(["-y", "warp-mcp"]);
+    expect(codexWarpArgs('[mcp_servers.warp]\ncommand = "warp-mcp"\n')).toEqual([]);
+    expect(codexWarpArgs('[mcp_servers.other]\nargs = ["x"]\n')).toBeNull();
   });
 });

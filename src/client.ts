@@ -233,8 +233,8 @@ export class WarpClient {
       case 401:
       case 403:
         return this.apiToken
-          ? "Authentication failed — your WARP API key was rejected or lacks the required scope. Check WARP_API_TOKEN or run `npx warp-mcp login`."
-          : "No API key configured. Run `npx warp-mcp login` or set WARP_API_TOKEN. Keys are made in the WARP portal at https://app.warp.ringer.tel/settings/api-keys.";
+          ? "Authentication failed — your WARP API key was rejected or lacks the required scope. Check WARP_API_TOKEN or run `npx -y warp-mcp@latest login`."
+          : "No API key configured. Run `npx -y warp-mcp@latest login` or set WARP_API_TOKEN. Keys are made in the WARP portal at https://app.warp.ringer.tel/settings/api-keys.";
       case 404:
         return "Not found";
       case 429:
